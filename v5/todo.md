@@ -91,13 +91,13 @@
 **Description:** Add a `LOADED` guard in `phong-3-bao-tap-windows/src/config.rs` so `save()` cannot overwrite disk config before `load()` finishes, back up corrupt `config.json` to `config.json.corrupt` instead of silently overwriting, and add unit tests verifying pre-V5 `config.json` + `macros.txt` survive `load_from_dir()` + `save_to_dir()`.
 
 **Acceptance criteria:**
-- [ ] `save()` (debounced runtime path) is a no-op until `load()` has completed, while `load_from_dir()`'s internal legacy-migration `save_to_dir()` and parallel directory-isolated unit tests remain unblocked.
-- [ ] Invalid/corrupt `config.json` is backed up to `config.json.corrupt` before any subsequent save.
-- [ ] Upgrade fixture test proves `macros.txt` is never modified by `save_to_dir()` and all pre-V5 settings, hotkeys, and blacklist entries are preserved.
+- [x] `save()` (debounced runtime path) is a no-op until `load()` has completed, while `load_from_dir()`'s internal legacy-migration `save_to_dir()` and parallel directory-isolated unit tests remain unblocked.
+- [x] Invalid/corrupt `config.json` is backed up to `config.json.corrupt` before any subsequent save.
+- [x] Upgrade fixture test proves `macros.txt` is never modified by `save_to_dir()` and all pre-V5 settings, hotkeys, and blacklist entries are preserved.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --manifest-path phong-3-bao-tap-windows/Cargo.toml`
-- [ ] Lint passes: `cargo clippy --manifest-path phong-3-bao-tap-windows/Cargo.toml --all-targets -- -D warnings`
+- [x] Tests pass: `cargo test --manifest-path phong-3-bao-tap-windows/Cargo.toml`
+- [x] Lint passes: `cargo clippy --manifest-path phong-3-bao-tap-windows/Cargo.toml --all-targets -- -D warnings`
 
 **Dependencies:** Tasks 1–3
 

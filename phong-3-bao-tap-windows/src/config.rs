@@ -4,12 +4,13 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use phong_3_bao_tap_engine::macro_table::{decode_evkey_bytes, MacroTable};
 
 /// Bảo vệ debounce: khi đã lên lịch lưu, bỏ qua các lần trùng.
 static SAVE_PENDING: Mutex<bool> = Mutex::new(false);
+static LOADED: AtomicBool = AtomicBool::new(false);
 static ATOMIC_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -164,6 +165,9 @@ pub fn load_from_dir(dir: &Path) {
                     needs_rewrite = true;
                 }
             }
+        } else if !data.trim().is_empty() {
+            let corrupt_path = dir.join("config.json.corrupt");
+            let _ = write_atomic(&corrupt_path, data.as_bytes());
         }
     }
 
@@ -183,6 +187,8 @@ pub fn load_from_dir(dir: &Path) {
     if needs_rewrite {
         save_to_dir(dir);
     }
+
+    LOADED.store(true, Ordering::Release);
 }
 
 fn migrate_legacy_macros_to_file(val: &serde_json::Value, macros_path: &Path) -> Result<(), String> {
@@ -275,8 +281,15 @@ fn apply_config(cfg: &ConfigFile, apply_custom_hotkeys: bool) -> bool {
     healed
 }
 
+fn can_schedule_save() -> bool {
+    LOADED.load(Ordering::Acquire)
+}
+
 /// Lưu cài đặt hiện tại ra đĩa (`config.json`). Có debounce — không đụng `macros.txt`.
 pub fn save() {
+    if !can_schedule_save() {
+        return;
+    }
     {
         let mut pending = match SAVE_PENDING.lock() {
             Ok(p) => p,
@@ -298,6 +311,9 @@ pub fn save() {
 }
 
 fn do_save() {
+    if !can_schedule_save() {
+        return;
+    }
     if let Some(dir) = config_dir() {
         save_to_dir(&dir);
     }
@@ -642,6 +658,84 @@ mod tests {
         with_temp_env(|dir| {
             backup_macros_if_exists_in_dir(dir).unwrap();
             assert!(!dir.join("macros.txt.bak").exists());
+        });
+    }
+
+    #[test]
+    fn test_upgrade_preserves_pre_v5_config_and_macros_txt() {
+        with_temp_env(|dir| {
+            let pre_v5_cfg = r#"{
+  "input_method": 0,
+  "output_charset": 1,
+  "viet_mode": false,
+  "spell_check": false,
+  "free_marking": false,
+  "modern_style": false,
+  "macro_enabled": true,
+  "toggle_vk": 90,
+  "toggle_mods": 1,
+  "custom_hotkeys": [
+    { "k": "cs", "id": 20, "vk": 84, "mods": 3 }
+  ],
+  "blacklist": ["notepad.exe"],
+  "unknown_v4_field": 123
+}
+"#;
+            let custom_macros = b"\xef\xbb\xbf<<custom>>\nvn||Vietnam\ntphcm||Th\xc3\xa0nh ph\xe1\xbb\x91 H\xe1\xbb\x93 Ch\xc3\xad Minh\n".to_vec();
+            fs::write(dir.join("config.json"), pre_v5_cfg).unwrap();
+            fs::write(dir.join("macros.txt"), &custom_macros).unwrap();
+
+            load_from_dir(dir);
+
+            {
+                let eng = crate::ENGINE.lock().unwrap();
+                let s = eng.as_ref().unwrap();
+                assert_eq!(s.input_method, 0);
+                assert!(!s.viet_mode);
+                assert!(s.macro_enabled);
+                assert_eq!(s.engine.macro_table.lookup("vn"), Some("Vietnam"));
+                assert_eq!(
+                    s.engine.macro_table.lookup("tphcm"),
+                    Some("Thành phố Hồ Chí Minh")
+                );
+            }
+            {
+                let bl = crate::blacklist::BLACKLIST.lock().unwrap();
+                assert_eq!(*bl, vec!["notepad.exe".to_string()]);
+            }
+
+            save_to_dir(dir);
+
+            assert_eq!(fs::read(dir.join("macros.txt")).unwrap(), custom_macros);
+            let saved: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+            assert_eq!(saved["input_method"], serde_json::json!(0));
+            assert_eq!(saved["viet_mode"], serde_json::json!(false));
+            assert_eq!(saved["macro_enabled"], serde_json::json!(true));
+            assert_eq!(saved["toggle_vk"], serde_json::json!(90));
+            assert_eq!(saved["blacklist"], serde_json::json!(["notepad.exe"]));
+        });
+    }
+
+    #[test]
+    fn test_corrupt_config_json_backed_up_and_load_guard() {
+        with_temp_env(|dir| {
+            LOADED.store(false, Ordering::Release);
+            assert!(!can_schedule_save());
+
+            let corrupt = b"{not-valid-json";
+            let custom_macros = b"vn||Vietnam\n";
+            fs::write(dir.join("config.json"), corrupt).unwrap();
+            fs::write(dir.join("macros.txt"), custom_macros).unwrap();
+
+            load_from_dir(dir);
+
+            assert!(can_schedule_save());
+            assert_eq!(fs::read(dir.join("config.json.corrupt")).unwrap(), corrupt);
+            assert_eq!(fs::read(dir.join("macros.txt")).unwrap(), custom_macros);
+            let eng = crate::ENGINE.lock().unwrap();
+            let s = eng.as_ref().unwrap();
+            assert_eq!(s.engine.macro_table.lookup("vn"), Some("Vietnam"));
         });
     }
 }
