@@ -45,6 +45,7 @@ int32_t p3bt_engine_backspace(
 
 void p3bt_engine_reset(P3btEngine* engine);
 void p3bt_engine_soft_reset(P3btEngine* engine);
+void p3bt_engine_suppress_macro(P3btEngine* engine);
 int32_t p3bt_engine_feed_context(P3btEngine* engine, const char* text);
 int32_t p3bt_engine_at_word_beginning(P3btEngine* engine);
 

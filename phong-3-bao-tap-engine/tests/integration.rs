@@ -813,6 +813,120 @@ mod tests {
         assert_eq!(res_mai2.backspaces_bytes, 5); // 'm'(1) + 'ã'(2) + 'i'(1) + '2'(1)
     }
 
+    #[test]
+    fn test_macro_ctrl_bypass_one_shot_and_resets() {
+        use phong_3_bao_tap_engine::ffi::{
+            p3bt_engine_add_macro, p3bt_engine_free, p3bt_engine_new, p3bt_engine_process,
+            p3bt_engine_set_input_method, p3bt_engine_set_options, p3bt_engine_set_viet_mode,
+            p3bt_engine_suppress_macro,
+        };
+        use std::ffi::CString;
+
+        let mut engine = setup_macro_engine();
+
+        // Baseline: "vn " expands normally
+        assert_eq!(type_word(&mut engine, "vn "), "Việt Nam ");
+
+        // Space, punctuation ('.', ',') after suppress_macro_for_current_word() keep literal text
+        for trigger in *b" .," {
+            engine.reset();
+            let _ = engine.process(b'V' as u32);
+            let _ = engine.process(b'N' as u32);
+            engine.suppress_macro_for_current_word();
+            let res = engine.process(trigger as u32);
+            assert!(!res.processed, "trigger {trigger} should not expand macro");
+
+            // Next word expands normally (one-shot)
+            assert_eq!(type_word(&mut engine, "vn "), "Việt Nam ");
+        }
+
+        // Enter (0x0D) and Tab (0x09) after suppress_macro_for_current_word() keep literal text
+        for trigger in [0x0Du32, 0x09u32] {
+            engine.reset();
+            let _ = engine.process(b'V' as u32);
+            let _ = engine.process(b'N' as u32);
+            engine.suppress_macro_for_current_word();
+            let res = engine.process(trigger);
+            assert!(!res.processed);
+            assert_eq!(type_word(&mut engine, "vn "), "Việt Nam ");
+        }
+
+        // Backspace + continued typing inside suppressed word stays suppressed until word break
+        engine.reset();
+        let _ = engine.process(b'v' as u32);
+        let _ = engine.process(b'n' as u32);
+        engine.suppress_macro_for_current_word();
+        let _ = engine.process_backspace();
+        let _ = engine.process(b'n' as u32);
+        let res_after_bs = engine.process(b' ' as u32);
+        assert!(!res_after_bs.processed);
+        assert_eq!(type_word(&mut engine, "vn "), "Việt Nam ");
+
+        // No-op when viet_mode == false (does not carry over when viet_mode is re-enabled)
+        engine.reset();
+        engine.set_viet_mode(false);
+        let _ = engine.process(b'v' as u32);
+        let _ = engine.process(b'n' as u32);
+        engine.suppress_macro_for_current_word();
+        engine.set_viet_mode(true);
+        assert_eq!(type_word(&mut engine, "vn "), "Việt Nam ");
+
+        // reset() and soft_reset() clear suppression
+        engine.reset();
+        let _ = engine.process(b'v' as u32);
+        let _ = engine.process(b'n' as u32);
+        engine.suppress_macro_for_current_word();
+        engine.soft_reset();
+        assert_eq!(type_word(&mut engine, "vn "), "Việt Nam ");
+
+        // C FFI: p3bt_engine_suppress_macro (including null safety)
+        unsafe {
+            p3bt_engine_suppress_macro(std::ptr::null_mut());
+            let ptr = p3bt_engine_new();
+            p3bt_engine_set_input_method(ptr, 0);
+            p3bt_engine_set_viet_mode(ptr, 1);
+            p3bt_engine_set_options(ptr, 1, 1, 1, 0, 1);
+            let k = CString::new("vn").unwrap();
+            let v = CString::new("Vietnam").unwrap();
+            assert_eq!(p3bt_engine_add_macro(ptr, k.as_ptr(), v.as_ptr()), 1);
+
+            let mut buf = [0u8; 64];
+            let mut actual = 0usize;
+            let mut backs = 0usize;
+            let mut backs_bytes = 0usize;
+            p3bt_engine_process(
+                ptr,
+                b'V' as u32,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut actual,
+                &mut backs,
+                &mut backs_bytes,
+            );
+            p3bt_engine_process(
+                ptr,
+                b'N' as u32,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut actual,
+                &mut backs,
+                &mut backs_bytes,
+            );
+            p3bt_engine_suppress_macro(ptr);
+            let processed = p3bt_engine_process(
+                ptr,
+                b' ' as u32,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut actual,
+                &mut backs,
+                &mut backs_bytes,
+            );
+            assert_eq!(processed, 0);
+            p3bt_engine_free(ptr);
+        }
+    }
+
     fn run_engine_bench(macro_count: usize, macro_enabled: bool, iters: usize) -> f64 {
         let mut engine = Engine::new();
         engine.set_input_method(InputMethod::Telex);

@@ -303,6 +303,16 @@ pub unsafe extern "C" fn p3bt_engine_soft_reset(engine: *mut P3btEngine) {
     }
 }
 
+/// Tắt tự động mở rộng gõ tắt một lần cho từ hiện tại (khi người dùng nhấn Ctrl).
+/// # Safety
+/// `engine` phải là con trỏ hợp lệ từ `p3bt_engine_new`.
+#[no_mangle]
+pub unsafe extern "C" fn p3bt_engine_suppress_macro(engine: *mut P3btEngine) {
+    if !engine.is_null() {
+        (*engine).suppress_macro_for_current_word();
+    }
+}
+
 /// Nạp ngữ cảnh (surrounding text) vào engine để khôi phục trạng thái.
 /// `text` là chuỗi UTF-8 kết thúc null chứa phần cuối từ đã commit
 /// (vd: "g" nếu từ "giá" bị xoá còn "g").

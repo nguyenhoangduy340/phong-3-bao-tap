@@ -151,6 +151,8 @@ pub struct Engine {
     /// Bộ đệm tái sử dụng khi đối chiếu macro theo ký tự hiển thị (tránh cấp phát hot-path)
     macro_scratch: String,
     macro_lower_scratch: String,
+    /// Tắt tự động mở rộng macro một lần cho từ hiện tại (Ctrl tap)
+    macro_suppressed: bool,
 
     pub input: InputProcessor,
     pub options: Options,
@@ -183,6 +185,7 @@ impl Engine {
 
             macro_scratch: String::with_capacity(64),
             macro_lower_scratch: String::with_capacity(64),
+            macro_suppressed: false,
 
             input: InputProcessor::new(),
             options: Options::default(),
@@ -208,6 +211,14 @@ impl Engine {
         self.single_mode = false;
         self.to_escape = false;
         self.has_saved_state = false;
+        self.macro_suppressed = false;
+    }
+
+    /// Tắt tự động mở rộng gõ tắt một lần cho từ hiện tại (khi người dùng nhấn Ctrl).
+    pub fn suppress_macro_for_current_word(&mut self) {
+        if self.viet_key && self.current >= 0 {
+            self.macro_suppressed = true;
+        }
     }
 
     /// Soft reset: lưu trạng thái để backspace có thể khôi phục
@@ -221,6 +232,7 @@ impl Engine {
         self.key_current = -1;
         self.single_mode = false;
         self.to_escape = false;
+        self.macro_suppressed = false;
     }
 
     /// Khôi phục trạng thái từ soft reset
@@ -288,15 +300,18 @@ impl Engine {
 
         // Kiểm tra macro (chỉ trong chế độ Tiếng Việt, bỏ qua Escape 0x1B):
         // khi nhận được word break hoặc reset, đối chiếu theo ký tự hiển thị
-        if self.viet_key
-            && self.options.macro_enabled
-            && !self.macro_table.is_empty()
-            && prev_current >= 0
-            && key_code != 0x1B
-            && (ev.ch_type == CharType::WordBreak || ev.ch_type == CharType::Reset)
-        {
-            if let Some(result) = self.try_macro_expand(prev_current, key_code) {
-                return result;
+        if ev.ch_type == CharType::WordBreak || ev.ch_type == CharType::Reset {
+            if self.macro_suppressed {
+                self.macro_suppressed = false;
+            } else if self.viet_key
+                && self.options.macro_enabled
+                && !self.macro_table.is_empty()
+                && prev_current >= 0
+                && key_code != 0x1B
+            {
+                if let Some(result) = self.try_macro_expand(prev_current, key_code) {
+                    return result;
+                }
             }
         }
 
@@ -413,6 +428,9 @@ impl Engine {
             || prev_form == WordForm::VC
         {
             self.current -= 1;
+            if self.current < 0 {
+                self.macro_suppressed = false;
+            }
             self.synch_key_stroke_buffer();
             return ProcessResult {
                 backspaces: self.backs,
