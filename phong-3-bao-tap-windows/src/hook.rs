@@ -20,6 +20,65 @@ static JUST_TOGGLED: AtomicBool = AtomicBool::new(false);
 /// Ctrl+Shift đang chờ: chỉ toggle khi nhả mà KHÔNG có phím khác xen giữa.
 /// Sửa lỗi Ctrl+Shift+N/V kích hoạt toggle sai (#15).
 static CTRL_SHIFT_PENDING: AtomicBool = AtomicBool::new(false);
+/// Standalone Ctrl tap state (lock-free; hook callbacks run on the main thread).
+static CTRL_TAP_PENDING: AtomicBool = AtomicBool::new(false);
+static CTRL_TAP_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CtrlTapState {
+    pending: bool,
+    cancelled: bool,
+}
+
+impl CtrlTapState {
+    fn on_ctrl_down(&mut self, shift: bool, alt: bool, win: bool) {
+        if shift || alt || win {
+            self.pending = false;
+            self.cancelled = true;
+        } else if !self.cancelled {
+            self.pending = true;
+        }
+    }
+
+    fn on_other_modifier_down(&mut self) {
+        if self.pending {
+            self.pending = false;
+            self.cancelled = true;
+        }
+    }
+
+    fn on_non_modifier_key(&mut self) {
+        if self.pending {
+            self.pending = false;
+            self.cancelled = true;
+        }
+    }
+
+    fn on_cancel(&mut self) {
+        if self.pending {
+            self.pending = false;
+            self.cancelled = true;
+        }
+    }
+
+    fn on_ctrl_up(&mut self) -> bool {
+        let fire = self.pending;
+        self.pending = false;
+        self.cancelled = false;
+        fire
+    }
+}
+
+fn with_ctrl_tap_state<R>(f: impl FnOnce(&mut CtrlTapState) -> R) -> R {
+    let mut st = CtrlTapState {
+        pending: CTRL_TAP_PENDING.load(Ordering::Relaxed),
+        cancelled: CTRL_TAP_CANCELLED.load(Ordering::Relaxed),
+    };
+    let res = f(&mut st);
+    CTRL_TAP_PENDING.store(st.pending, Ordering::Relaxed);
+    CTRL_TAP_CANCELLED.store(st.cancelled, Ordering::Relaxed);
+    res
+}
 /// Tick count cuối cùng hook nhận được phím (dùng để phát hiện hook bị gỡ)
 static HOOK_LAST_SEEN: AtomicU64 = AtomicU64::new(0);
 /// Thời điểm phím vật lý cuối cùng (dùng timeout reset engine)
@@ -176,6 +235,7 @@ unsafe extern "system" fn ll_keyboard_proc(
     // Tạm dừng xử lý phím khi hộp thoại `Gán phím` đang chờ người dùng nhấn tổ hợp phím mới.
     if should_bypass_for_capture(crate::hotkey::is_capturing()) {
         CTRL_SHIFT_PENDING.store(false, Ordering::Relaxed);
+        with_ctrl_tap_state(|st| st.on_cancel());
         return call_next(code, wparam, lparam);
     }
 
@@ -207,6 +267,13 @@ unsafe extern "system" fn ll_keyboard_proc(
                         let _ = PostThreadMessageW(tid, WM_P3BT_UPDATE_ICON, WPARAM(vm as usize), LPARAM(0));
                         crate::config::save();
                         crate::osd::show(if vm { "Tiếng Việt" } else { "English" });
+                    }
+                }
+            } else if is_ctrl_key && with_ctrl_tap_state(|st| st.on_ctrl_up()) {
+                crate::dlog!("  CTRL_TAP_SUPPRESS_MACRO (keyup)");
+                if let Ok(mut guard) = ENGINE.try_lock() {
+                    if let Some(state) = guard.as_mut() {
+                        state.engine.suppress_macro_for_current_word();
                     }
                 }
             }
@@ -303,6 +370,16 @@ unsafe extern "system" fn ll_keyboard_proc(
     let is_ctrl_key = kb.vkCode == VK_CONTROL.0 as u32
         || kb.vkCode == VK_LCONTROL.0 as u32
         || kb.vkCode == VK_RCONTROL.0 as u32;
+    let is_alt_or_win_key = kb.vkCode == VK_MENU.0 as u32
+        || kb.vkCode == VK_LMENU.0 as u32
+        || kb.vkCode == VK_RMENU.0 as u32
+        || kb.vkCode == VK_LWIN.0 as u32
+        || kb.vkCode == VK_RWIN.0 as u32;
+    if is_ctrl_key {
+        with_ctrl_tap_state(|st| st.on_ctrl_down(shift, alt, win));
+    } else if is_shift_key || is_alt_or_win_key {
+        with_ctrl_tap_state(|st| st.on_other_modifier_down());
+    }
     if crate::hotkey::is_toggle_builtin()
         && ((ctrl && is_shift_key) || (shift && is_ctrl_key))
     {
@@ -351,10 +428,11 @@ unsafe extern "system" fn ll_keyboard_proc(
         return call_next(code, wparam, lparam);
     }
 
-    // Phím thực (không phải modifier): hủy pending Ctrl+Shift toggle (#15)
+    // Phím thực (không phải modifier): hủy pending Ctrl+Shift toggle (#15) và standalone Ctrl tap
     if CTRL_SHIFT_PENDING.swap(false, Ordering::Relaxed) {
         crate::dlog!("  CTRL_SHIFT_CANCEL (non-modifier key pressed)");
     }
+    with_ctrl_tap_state(|st| st.on_non_modifier_key());
 
     // Xóa cờ toggle khi gặp phím thực
     let was_toggled = JUST_TOGGLED.swap(false, Ordering::Relaxed);
@@ -721,6 +799,8 @@ unsafe extern "system" fn ll_mouse_proc(
         match wparam.0 as u32 {
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
                 crate::dlog!("MOUSE_CLICK → RESET");
+                CTRL_SHIFT_PENDING.store(false, Ordering::Relaxed);
+                with_ctrl_tap_state(|st| st.on_cancel());
                 if let Ok(mut guard) = ENGINE.try_lock() {
                     if let Some(state) = guard.as_mut() {
                         state.engine.reset();
@@ -899,5 +979,44 @@ mod tests {
     fn test_hotkey_capture_pause_gate() {
         assert!(should_bypass_for_capture(true));
         assert!(!should_bypass_for_capture(false));
+    }
+
+    #[test]
+    fn test_ctrl_tap_state_machine() {
+        let mut st = CtrlTapState::default();
+
+        // Bare Ctrl down + repeat + up fires once
+        st.on_ctrl_down(false, false, false);
+        st.on_ctrl_down(false, false, false);
+        assert!(st.on_ctrl_up());
+        assert!(!st.on_ctrl_up());
+
+        // Ctrl + Shift (releasing Shift first, then Ctrl repeats, then Ctrl up) does NOT fire
+        st.on_ctrl_down(false, false, false);
+        st.on_other_modifier_down();
+        st.on_ctrl_down(false, false, false);
+        assert!(!st.on_ctrl_up());
+
+        // Shift held before Ctrl down does NOT fire
+        st.on_other_modifier_down();
+        st.on_ctrl_down(true, false, false);
+        assert!(!st.on_ctrl_up());
+
+        // Ctrl + non-modifier key (e.g. Ctrl+C) cancels even if Ctrl repeats
+        st.on_ctrl_down(false, false, false);
+        st.on_non_modifier_key();
+        st.on_ctrl_down(false, false, false);
+        assert!(!st.on_ctrl_up());
+
+        // Ctrl + mouse click cancels
+        st.on_ctrl_down(false, false, false);
+        st.on_cancel();
+        st.on_ctrl_down(false, false, false);
+        assert!(!st.on_ctrl_up());
+
+        // Normal mouse click when Ctrl is NOT held does not break subsequent Ctrl tap
+        st.on_cancel();
+        st.on_ctrl_down(false, false, false);
+        assert!(st.on_ctrl_up());
     }
 }

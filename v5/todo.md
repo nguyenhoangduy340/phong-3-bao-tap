@@ -36,13 +36,13 @@
 **Description:** Track standalone `Ctrl` press+release (`CTRL_TAP_PENDING`) in `phong-3-bao-tap-windows/src/hook.rs` (arming/keeping on bare `Ctrl` keydown when `!shift && !alt && !win`, clearing before the early modifier return on `Shift`/`Alt`/`Win` keydowns and in `ll_mouse_proc` on mouse button down), and call `state.engine.suppress_macro_for_current_word()` on standalone `Ctrl` keyup.
 
 **Acceptance criteria:**
-- [ ] Bare `Ctrl` keydown (including key-repeat) + keyup calls `suppress_macro_for_current_word()` when `viet_mode` is active.
-- [ ] `Ctrl+Shift` toggles Vietnamese/English and does not trigger macro bypass; `Shift`/`Alt`/`Win` keydowns (before early modifier return), `Ctrl+<key>`, and `ll_mouse_proc` mouse clicks cancel `CTRL_TAP_PENDING`.
-- [ ] Pure state-transition unit tests cover standalone `Ctrl` tap, `Ctrl+Shift`, and `Ctrl+<key>` cancellation.
+- [x] Bare `Ctrl` keydown (including key-repeat) + keyup calls `suppress_macro_for_current_word()` when `viet_mode` is active.
+- [x] `Ctrl+Shift` toggles Vietnamese/English and does not trigger macro bypass; `Shift`/`Alt`/`Win` keydowns (before early modifier return), `Ctrl+<key>`, and `ll_mouse_proc` mouse clicks cancel `CTRL_TAP_PENDING`.
+- [x] Pure state-transition unit tests cover standalone `Ctrl` tap, `Ctrl+Shift`, and `Ctrl+<key>` cancellation.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --manifest-path phong-3-bao-tap-windows/Cargo.toml`
-- [ ] Lint passes: `cargo clippy --manifest-path phong-3-bao-tap-windows/Cargo.toml --all-targets -- -D warnings`
+- [x] Tests pass: `cargo test --manifest-path phong-3-bao-tap-windows/Cargo.toml`
+- [x] Lint passes: `cargo clippy --manifest-path phong-3-bao-tap-windows/Cargo.toml --all-targets -- -D warnings`
 
 **Dependencies:** Task 1
 
