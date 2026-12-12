@@ -236,6 +236,12 @@ public final class EngineBridge {
         if let handle { p3bt_engine_soft_reset(handle) }
     }
 
+    public func trySuppressMacro() {
+        guard lock.try() else { return }
+        defer { lock.unlock() }
+        if let handle { p3bt_engine_suppress_macro(handle) }
+    }
+
     // MARK: - Options & Mode
 
     @discardableResult

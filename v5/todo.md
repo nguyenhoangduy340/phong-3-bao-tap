@@ -57,14 +57,14 @@
 **Description:** Add `trySuppressMacro()` to `EngineBridge.swift`, extend `HotkeyMatcher.swift` with `.suppressMacro` action on standalone `Ctrl` press+release in `handleFlagsChanged`, wire it in `EventTapManager.swift`, and add unit tests in `HotkeyMatcherTests.swift`.
 
 **Acceptance criteria:**
-- [ ] `HotkeyMatcher.handleFlagsChanged` tracks `mods == 0 -> 2 -> 0` transitions (regardless of `toggleVk`) and returns `.suppressMacro` only when `Ctrl` is pressed and released alone without other modifiers, `keyDown`, or mouse clicks.
-- [ ] `Ctrl+Shift` (including releasing `Shift` before `Ctrl`, `mods: 6 -> 2 -> 0`) still returns `.toggleVietMode` without returning `.suppressMacro` or re-arming `ctrlTapPending`.
-- [ ] Standalone `Ctrl` tap still returns `.suppressMacro` when a custom toggle hotkey is configured (`toggleVk != 0`).
-- [ ] `EventTapManager` calls `engine.trySuppressMacro()` on `.suppressMacro`.
+- [x] `HotkeyMatcher.handleFlagsChanged` tracks `mods == 0 -> 2 -> 0` transitions (regardless of `toggleVk`) and returns `.suppressMacro` only when `Ctrl` is pressed and released alone without other modifiers, `keyDown`, or mouse clicks.
+- [x] `Ctrl+Shift` (including releasing `Shift` before `Ctrl`, `mods: 6 -> 2 -> 0`) still returns `.toggleVietMode` without returning `.suppressMacro` or re-arming `ctrlTapPending`.
+- [x] Standalone `Ctrl` tap still returns `.suppressMacro` when a custom toggle hotkey is configured (`toggleVk != 0`).
+- [x] `EventTapManager` calls `engine.trySuppressMacro()` on `.suppressMacro`.
 
 **Verification:**
-- [ ] Tests pass (on macOS): `swift test --package-path phong-3-bao-tap-macos`
-- [ ] Code review against `HotkeyMatcherTests.swift` and `p3bt_engine.h` FFI signature.
+- [ ] Tests pass (on macOS): `swift test --package-path phong-3-bao-tap-macos` *(not runnable on Windows host; run on macOS / CI)*
+- [x] Code review against `HotkeyMatcherTests.swift` and `p3bt_engine.h` FFI signature.
 
 **Dependencies:** Task 1
 

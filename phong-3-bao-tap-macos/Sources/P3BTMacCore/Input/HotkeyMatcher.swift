@@ -3,6 +3,7 @@ import Foundation
 public enum HotkeyAction: Equatable {
     case none
     case toggleVietMode
+    case suppressMacro
     case switchCharset(Int32)
     case switchInputMethod(Int32)
 }
@@ -10,6 +11,8 @@ public enum HotkeyAction: Equatable {
 public final class HotkeyMatcher {
     private var modifierPending: Bool = false
     private var modifierPendingTarget: UInt32 = 0
+    private var ctrlTapPending: Bool = false
+    private var lastMods: UInt32 = 0
     public private(set) var justToggled: Bool = false
 
     public init() {}
@@ -17,6 +20,7 @@ public final class HotkeyMatcher {
     public func resetPending() {
         modifierPending = false
         modifierPendingTarget = 0
+        ctrlTapPending = false
     }
 
     public func consumeJustToggled() -> Bool {
@@ -26,8 +30,27 @@ public final class HotkeyMatcher {
     }
 
     public func handleFlagsChanged(mods: UInt32, toggleVk: UInt32, toggleMods: UInt32) -> HotkeyAction {
+        defer { lastMods = mods }
+
+        // Standalone Ctrl tap (mods == 0 -> 2 -> 0), regardless of toggleVk.
+        if mods == 2 {
+            if lastMods == 0 {
+                ctrlTapPending = true
+            }
+        } else if mods == 0 {
+            if ctrlTapPending {
+                ctrlTapPending = false
+                modifierPending = false
+                modifierPendingTarget = 0
+                return .suppressMacro
+            }
+        } else {
+            ctrlTapPending = false
+        }
+
         guard toggleVk == 0 else {
-            resetPending()
+            modifierPending = false
+            modifierPendingTarget = 0
             return .none
         }
         let targetMods: UInt32 = toggleMods == 0 ? 6 : toggleMods // default Ctrl+Shift (2 | 4)

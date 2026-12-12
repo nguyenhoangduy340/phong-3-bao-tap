@@ -40,4 +40,29 @@ final class HotkeyMatcherTests: XCTestCase {
             .switchInputMethod(2)
         )
     }
+
+    func testStandaloneCtrlTapSuppressesMacroEvenWithCustomToggleHotkey() {
+        let matcher = HotkeyMatcher()
+        // Default toggleVk == 0: 0 -> 2 -> 0 returns .suppressMacro
+        XCTAssertEqual(matcher.handleFlagsChanged(mods: 2, toggleVk: 0, toggleMods: 0), .none)
+        XCTAssertEqual(matcher.handleFlagsChanged(mods: 0, toggleVk: 0, toggleMods: 0), .suppressMacro)
+        XCTAssertFalse(matcher.consumeJustToggled())
+
+        // Custom toggleVk != 0: 0 -> 2 -> 0 still returns .suppressMacro
+        XCTAssertEqual(matcher.handleFlagsChanged(mods: 2, toggleVk: 0x5A, toggleMods: 2 | 1), .none)
+        XCTAssertEqual(matcher.handleFlagsChanged(mods: 0, toggleVk: 0x5A, toggleMods: 2 | 1), .suppressMacro)
+    }
+
+    func testCtrlChordAndMouseResetCancelCtrlTap() {
+        let matcher = HotkeyMatcher()
+        // Ctrl + keydown cancels Ctrl tap
+        XCTAssertEqual(matcher.handleFlagsChanged(mods: 2, toggleVk: 0, toggleMods: 0), .none)
+        XCTAssertEqual(matcher.handleKeyDown(canonicalVk: 0x43, mods: 2, toggleVk: 0, toggleMods: 0, custom: []), .none)
+        XCTAssertEqual(matcher.handleFlagsChanged(mods: 0, toggleVk: 0, toggleMods: 0), .none)
+
+        // Ctrl + mouse click (resetPending) cancels Ctrl tap
+        XCTAssertEqual(matcher.handleFlagsChanged(mods: 2, toggleVk: 0, toggleMods: 0), .none)
+        matcher.resetPending()
+        XCTAssertEqual(matcher.handleFlagsChanged(mods: 0, toggleVk: 0, toggleMods: 0), .none)
+    }
 }

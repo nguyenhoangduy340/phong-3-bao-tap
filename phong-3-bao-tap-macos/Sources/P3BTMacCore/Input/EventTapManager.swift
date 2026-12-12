@@ -159,6 +159,8 @@ public final class EventTapManager {
             )
             if action == .toggleVietMode {
                 executeHotkeyAction(action)
+            } else if action == .suppressMacro {
+                engine.trySuppressMacro()
             }
             return Unmanaged.passUnretained(event)
         }
