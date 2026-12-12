@@ -157,10 +157,8 @@ public final class EventTapManager {
                 toggleVk: hkSnap.toggleVk,
                 toggleMods: hkSnap.toggleMods
             )
-            if action == .toggleVietMode {
+            if action != .none {
                 executeHotkeyAction(action)
-            } else if action == .suppressMacro {
-                engine.trySuppressMacro()
             }
             return Unmanaged.passUnretained(event)
         }
@@ -296,6 +294,8 @@ public final class EventTapManager {
         switch action {
         case .none:
             break
+        case .suppressMacro:
+            engine.trySuppressMacro()
         case .toggleVietMode:
             let vm = engine.toggleVietMode()
             configStore.saveDebounced()

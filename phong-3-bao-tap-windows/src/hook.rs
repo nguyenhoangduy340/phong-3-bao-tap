@@ -67,6 +67,11 @@ impl CtrlTapState {
         self.cancelled = false;
         fire
     }
+
+    fn reset(&mut self) {
+        self.pending = false;
+        self.cancelled = false;
+    }
 }
 
 fn with_ctrl_tap_state<R>(f: impl FnOnce(&mut CtrlTapState) -> R) -> R {
@@ -235,7 +240,7 @@ unsafe extern "system" fn ll_keyboard_proc(
     // Tạm dừng xử lý phím khi hộp thoại `Gán phím` đang chờ người dùng nhấn tổ hợp phím mới.
     if should_bypass_for_capture(crate::hotkey::is_capturing()) {
         CTRL_SHIFT_PENDING.store(false, Ordering::Relaxed);
-        with_ctrl_tap_state(|st| st.on_cancel());
+        with_ctrl_tap_state(|st| st.reset());
         return call_next(code, wparam, lparam);
     }
 
@@ -256,6 +261,9 @@ unsafe extern "system" fn ll_keyboard_proc(
             if (is_shift_key || is_ctrl_key)
                 && CTRL_SHIFT_PENDING.swap(false, Ordering::Relaxed)
             {
+                if is_ctrl_key {
+                    let _ = with_ctrl_tap_state(|st| st.on_ctrl_up());
+                }
                 crate::dlog!("  CTRL_SHIFT_TOGGLE (keyup => execute pending)");
                 if let Ok(mut guard) = ENGINE.try_lock() {
                     if let Some(state) = guard.as_mut() {
@@ -411,6 +419,7 @@ unsafe extern "system" fn ll_keyboard_proc(
                         }
                     }
                     // Chặn phím gốc để app đang focus không nhận (vd: Alt+Z không gõ 'z')
+                    with_ctrl_tap_state(|st| st.on_non_modifier_key());
                     return block_key(kb.vkCode);
                 }
             }
@@ -1016,6 +1025,13 @@ mod tests {
 
         // Normal mouse click when Ctrl is NOT held does not break subsequent Ctrl tap
         st.on_cancel();
+        st.on_ctrl_down(false, false, false);
+        assert!(st.on_ctrl_up());
+
+        // reset() clears both pending and cancelled (e.g. capture mode exit)
+        st.on_ctrl_down(false, false, false);
+        st.on_cancel();
+        st.reset();
         st.on_ctrl_down(false, false, false);
         assert!(st.on_ctrl_up());
     }
