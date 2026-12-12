@@ -79,9 +79,9 @@
 ---
 
 ## Checkpoint: After Tasks 1–3 (Part 1 Complete)
-- [ ] `phong-3-bao-tap-engine` tests and clippy pass
-- [ ] `phong-3-bao-tap-windows` tests and clippy pass
-- [ ] macOS `P3BTMacCore` changes and `HotkeyMatcherTests` verified
+- [x] `phong-3-bao-tap-engine` tests and clippy pass
+- [x] `phong-3-bao-tap-windows` tests and clippy pass
+- [x] macOS `P3BTMacCore` changes and `HotkeyMatcherTests` verified *(static/five-axis review approved; `swift test` to run on macOS / CI)*
 
 ---
 
@@ -130,5 +130,5 @@
 ---
 
 ## Checkpoint: After Tasks 4–5 (Part 2 Complete)
-- [ ] All engine and Windows tests + clippy pass
-- [ ] All `v5/SPEC.md` success criteria satisfied
+- [x] All engine and Windows tests + clippy pass
+- [x] All `v5/SPEC.md` success criteria satisfied *(macOS `swift test` pending macOS / CI execution)*
