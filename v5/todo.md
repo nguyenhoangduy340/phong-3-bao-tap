@@ -112,12 +112,12 @@
 **Description:** Add a `hasLoaded` guard in `ConfigStore.swift` so `saveDebounced()` / `saveNow()` cannot overwrite disk config before `load()` completes, back up corrupt `config.json` to `config.json.corrupt`, and add upgrade-preservation unit tests in `ConfigStoreTests.swift`.
 
 **Acceptance criteria:**
-- [ ] `saveDebounced()` and `saveNow()` do not overwrite `config.json` before `load()` has run.
-- [ ] Invalid/corrupt `config.json` is backed up to `config.json.corrupt` before any save.
-- [ ] `ConfigStoreTests` verifies pre-V5 `config.json` + `macros.txt` (including `VN||Vietnam`) survive `load()` + `saveNow()` with `macros.txt` untouched.
+- [x] `saveDebounced()` and `saveNow()` do not overwrite `config.json` before `load()` has run.
+- [x] Invalid/corrupt `config.json` is backed up to `config.json.corrupt` before any save.
+- [x] `ConfigStoreTests` verifies pre-V5 `config.json` + `macros.txt` (including `VN||Vietnam`) survive `load()` + `saveNow()` with `macros.txt` untouched.
 
 **Verification:**
-- [ ] Tests pass (on macOS): `swift test --package-path phong-3-bao-tap-macos`
+- [ ] Tests pass (on macOS): `swift test --package-path phong-3-bao-tap-macos` *(not runnable on Windows host; run on macOS / CI)*
 
 **Dependencies:** Task 4
 

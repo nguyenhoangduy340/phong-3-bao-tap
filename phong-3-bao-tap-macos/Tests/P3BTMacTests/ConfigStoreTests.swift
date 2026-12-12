@@ -85,4 +85,87 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertFalse(rewritten.contains("\"macros\""))
         XCTAssertFalse(rewritten.contains("run_as_admin"))
     }
+
+    func testUpgradePreservesPreV5ConfigAndMacrosTxt() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let preV5Json = """
+        {
+          "input_method": 0,
+          "output_charset": 1,
+          "viet_mode": false,
+          "spell_check": false,
+          "free_marking": false,
+          "modern_style": false,
+          "macro_enabled": true,
+          "toggle_vk": 90,
+          "toggle_mods": 1,
+          "custom_hotkeys": [
+            {"k": "cs", "id": 20, "vk": 84, "mods": 10}
+          ],
+          "blacklist": ["com.apple.Terminal"],
+          "unknown_v4_field": true
+        }
+        """
+        let customMacros = Data("vn||Vietnam\ntphcm||Thành phố Hồ Chí Minh\n".utf8)
+        try Data(preV5Json.utf8).write(to: dir.appendingPathComponent("config.json"))
+        try customMacros.write(to: dir.appendingPathComponent("macros.txt"))
+
+        let engine = EngineBridge()
+        let hotkeys = HotkeySettingsStore()
+        let blacklist = BlacklistStore()
+        let store = ConfigStore(configDir: dir, engine: engine, hotkeys: hotkeys, blacklist: blacklist)
+        store.load()
+
+        XCTAssertEqual(engine.snapshot().inputMethod, 0)
+        XCTAssertFalse(engine.snapshot().vietMode)
+        XCTAssertTrue(engine.snapshot().macroEnabled)
+        XCTAssertEqual(engine.macroCount(), 2)
+        XCTAssertEqual(hotkeys.snapshot().toggleVk, 0x5A)
+        XCTAssertTrue(blacklist.contains("com.apple.terminal"))
+
+        store.saveNow()
+
+        XCTAssertEqual(try Data(contentsOf: store.macrosFileURL), customMacros)
+        let savedData = try Data(contentsOf: store.configFileURL)
+        let savedObj = try XCTSerializationCheck(savedData)
+        XCTAssertEqual(savedObj["viet_mode"] as? Bool, false)
+        XCTAssertEqual(savedObj["macro_enabled"] as? Bool, true)
+    }
+
+    func testCorruptConfigBackupAndLoadBeforeSaveGuard() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let initialCfg = Data("{\"viet_mode\": false}\n".utf8)
+        try initialCfg.write(to: dir.appendingPathComponent("config.json"))
+
+        let engine = EngineBridge()
+        let hotkeys = HotkeySettingsStore()
+        let blacklist = BlacklistStore()
+        let store = ConfigStore(configDir: dir, engine: engine, hotkeys: hotkeys, blacklist: blacklist)
+
+        // saveNow / saveDebounced before load() must NOT overwrite config.json
+        store.saveNow()
+        store.saveDebounced()
+        XCTAssertEqual(try Data(contentsOf: store.configFileURL), initialCfg)
+
+        // Corrupt config.json is backed up to config.json.corrupt; macros.txt still loads
+        let corrupt = Data("{not-valid-json".utf8)
+        let customMacros = Data("vn||Vietnam\n".utf8)
+        try corrupt.write(to: store.configFileURL)
+        try customMacros.write(to: store.macrosFileURL)
+
+        store.load()
+
+        XCTAssertEqual(try Data(contentsOf: store.corruptConfigBackupURL), corrupt)
+        XCTAssertEqual(try Data(contentsOf: store.macrosFileURL), customMacros)
+        XCTAssertEqual(engine.macroCount(), 1)
+    }
+
+    private func XCTSerializationCheck(_ data: Data) throws -> [String: Any] {
+        let obj = try JSONSerialization.jsonObject(with: data)
+        return try XCTUnwrap(obj as? [String: Any])
+    }
 }

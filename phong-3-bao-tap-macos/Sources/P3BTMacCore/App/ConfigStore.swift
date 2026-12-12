@@ -193,6 +193,7 @@ public final class ConfigStore {
     private let saveQueue = DispatchQueue(label: "io.github.phong3baotap.configsave", qos: .utility)
     private var pendingSaveWork: DispatchWorkItem?
     private let pendingLock = NSLock()
+    private var hasLoaded: Bool = false
 
     public static func defaultConfigDir() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -213,42 +214,50 @@ public final class ConfigStore {
     }
 
     public var configFileURL: URL { configDir.appendingPathComponent("config.json") }
+    public var corruptConfigBackupURL: URL { configDir.appendingPathComponent("config.json.corrupt") }
     public var macrosFileURL: URL { configDir.appendingPathComponent("macros.txt") }
     public var macrosBackupURL: URL { configDir.appendingPathComponent("macros.txt.bak") }
 
     public func load() {
         var needsRewrite = false
 
-        if let data = try? Data(contentsOf: configFileURL),
-           let rawObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            let hasLegacyMacros = rawObj["macros"] != nil
-            let hasLegacyAdmin = rawObj["run_as_admin"] != nil
-            if hasLegacyMacros || hasLegacyAdmin {
-                let bakURL = configDir.appendingPathComponent("config.json.bak")
-                let bakOk = FileManager.default.fileExists(atPath: bakURL.path)
-                    || (try? Self.writeAtomic(to: bakURL, data: data)) != nil
-                var migrateOk = true
-                if hasLegacyMacros && !FileManager.default.fileExists(atPath: macrosFileURL.path),
-                   let rawMacros = rawObj["macros"] {
-                    migrateOk = migrateLegacyMacros(rawMacros)
+        if let data = try? Data(contentsOf: configFileURL) {
+            if let rawObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                let hasLegacyMacros = rawObj["macros"] != nil
+                let hasLegacyAdmin = rawObj["run_as_admin"] != nil
+                if hasLegacyMacros || hasLegacyAdmin {
+                    let bakURL = configDir.appendingPathComponent("config.json.bak")
+                    let bakOk = FileManager.default.fileExists(atPath: bakURL.path)
+                        || (try? Self.writeAtomic(to: bakURL, data: data)) != nil
+                    var migrateOk = true
+                    if hasLegacyMacros && !FileManager.default.fileExists(atPath: macrosFileURL.path),
+                       let rawMacros = rawObj["macros"] {
+                        migrateOk = migrateLegacyMacros(rawMacros)
+                    }
+                    if bakOk && migrateOk {
+                        needsRewrite = true
+                    }
                 }
-                if bakOk && migrateOk {
-                    needsRewrite = true
-                }
-            }
 
-            let hasCustomHk = rawObj["custom_hotkeys"] != nil
-            let hasCsHk = rawObj["cs_hotkeys"] != nil
-            if let cfg = try? JSONDecoder().decode(ConfigFileDisk.self, from: data) {
-                if applyConfig(cfg, applyCustomHotkeys: hasCustomHk || hasCsHk) {
-                    needsRewrite = true
+                let hasCustomHk = rawObj["custom_hotkeys"] != nil
+                let hasCsHk = rawObj["cs_hotkeys"] != nil
+                if let cfg = try? JSONDecoder().decode(ConfigFileDisk.self, from: data) {
+                    if applyConfig(cfg, applyCustomHotkeys: hasCustomHk || hasCsHk) {
+                        needsRewrite = true
+                    }
                 }
+            } else if !data.isEmpty {
+                try? Self.writeAtomic(to: corruptConfigBackupURL, data: data)
             }
         }
 
         if let macroBytes = try? Data(contentsOf: macrosFileURL), !macroBytes.isEmpty {
             _ = engine.importEvkey(bytes: macroBytes, commit: true)
         }
+
+        pendingLock.lock()
+        hasLoaded = true
+        pendingLock.unlock()
 
         if needsRewrite {
             saveNow()
@@ -257,6 +266,10 @@ public final class ConfigStore {
 
     public func saveDebounced() {
         pendingLock.lock()
+        guard hasLoaded else {
+            pendingLock.unlock()
+            return
+        }
         pendingSaveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.saveNow()
@@ -267,6 +280,11 @@ public final class ConfigStore {
     }
 
     public func saveNow() {
+        pendingLock.lock()
+        let loaded = hasLoaded
+        pendingLock.unlock()
+        guard loaded else { return }
+
         let snap = engine.snapshot()
         let hk = hotkeys.snapshot()
         var cfg = ConfigFileDisk()
