@@ -164,6 +164,9 @@ pub fn load_from_dir(dir: &Path) {
                 if apply_config(&cfg, has_custom_hk || has_cs_hk) {
                     needs_rewrite = true;
                 }
+            } else if !data.trim().is_empty() {
+                let corrupt_path = dir.join("config.json.corrupt");
+                let _ = write_atomic(&corrupt_path, data.as_bytes());
             }
         } else if !data.trim().is_empty() {
             let corrupt_path = dir.join("config.json.corrupt");

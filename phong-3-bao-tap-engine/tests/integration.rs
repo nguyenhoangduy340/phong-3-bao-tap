@@ -879,6 +879,13 @@ mod tests {
         engine.soft_reset();
         assert_eq!(type_word(&mut engine, "vn "), "Việt Nam ");
 
+        // Punctuation (WordForm::Empty) followed by Ctrl tap must NOT suppress the next word
+        engine.reset();
+        let _ = engine.process(b'a' as u32);
+        let _ = engine.process(b'.' as u32);
+        engine.suppress_macro_for_current_word();
+        assert_eq!(type_word(&mut engine, "vn "), "Việt Nam ");
+
         // C FFI: p3bt_engine_suppress_macro (including null safety)
         unsafe {
             p3bt_engine_suppress_macro(std::ptr::null_mut());

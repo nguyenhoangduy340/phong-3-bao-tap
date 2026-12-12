@@ -216,7 +216,7 @@ impl Engine {
 
     /// Tắt tự động mở rộng gõ tắt một lần cho từ hiện tại (khi người dùng nhấn Ctrl).
     pub fn suppress_macro_for_current_word(&mut self) {
-        if self.viet_key && self.current >= 0 {
+        if self.viet_key && self.current >= 0 && self.buf(self.current).form != WordForm::Empty {
             self.macro_suppressed = true;
         }
     }
@@ -428,7 +428,7 @@ impl Engine {
             || prev_form == WordForm::VC
         {
             self.current -= 1;
-            if self.current < 0 {
+            if self.current < 0 || self.buf(self.current).form == WordForm::Empty {
                 self.macro_suppressed = false;
             }
             self.synch_key_stroke_buffer();
