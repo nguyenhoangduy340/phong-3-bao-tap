@@ -59,15 +59,64 @@ mod tests {
     }
 
     #[test]
-    fn repeated_or_stale_notification_does_not_override_manual_switch() {
+    fn stale_notification_uses_live_foreground_after_newer_activation_and_switch() {
         let mut modes = AppModes::default();
-        modes.activate(Some("first".into()));
-        modes.activate(Some("second".into()));
-        modes.learn(Some("second".into()), false);
-        // A callback reconciles the actual current foreground, not its stale payload.
-        assert_eq!(modes.activate(Some("second".into())), None);
-        modes.activate(Some("first".into()));
-        assert_eq!(modes.activate(Some("second".into())), Some(false));
+        let first = Some("first".to_owned());
+        let second = Some("second".to_owned());
+        modes.learn(first.clone(), false);
+        assert_eq!(modes.activate(first.clone()), Some(false));
+        assert_eq!(modes.activate(second.clone()), Some(true));
+
+        // A late callback for the first app reconciles the live foreground.
+        assert_eq!(modes.activate(second.clone()), None);
+        assert_eq!(modes.current, second);
+        modes.learn(second.clone(), false);
+        assert_eq!(modes.activate(second.clone()), None);
+        assert_eq!(modes.activate(first), Some(false));
+        assert_eq!(modes.activate(second), Some(false));
+    }
+
+    #[test]
+    fn executable_identity_restores_the_choice_after_reopening_an_app() {
+        let mut modes = AppModes::default();
+        let original = eligible_identity(Some(r"C:\Apps\Code.exe"), false, Some(false), false);
+        assert_eq!(modes.activate(original.clone()), Some(true));
+        modes.learn(original, false);
+
+        let browser = eligible_identity(Some(r"C:\Apps\Firefox.exe"), false, Some(false), false);
+        assert_eq!(modes.activate(browser), Some(true));
+
+        let reopened = eligible_identity(Some(r"c:\apps\CODE.EXE"), false, Some(false), false);
+        assert_eq!(modes.activate(reopened), Some(false));
+        assert_eq!(modes.preferences.len(), 1);
+    }
+
+    #[test]
+    fn excluded_foregrounds_neither_restore_nor_replace_a_learned_choice() {
+        let path = Some(r"C:\Apps\Code.exe");
+        let editor = eligible_identity(path, false, Some(false), false);
+        let mut modes = AppModes::default();
+        modes.learn(editor.clone(), false);
+
+        for (context, target) in [
+            (
+                "settings",
+                eligible_identity(path, true, Some(false), false),
+            ),
+            (
+                "unidentified",
+                eligible_identity(None, false, Some(false), false),
+            ),
+            ("ambiguous", eligible_identity(path, false, None, false)),
+            ("blacklisted", eligible_identity(path, false, Some(true), false)),
+            ("VM/RDP", eligible_identity(path, false, Some(false), true)),
+        ] {
+            assert_eq!(modes.activate(editor.clone()), Some(false));
+            assert_eq!(modes.activate(target.clone()), None, "{context}");
+            modes.learn(target, true);
+        }
+        assert_eq!(modes.activate(editor), Some(false));
+        assert_eq!(modes.preferences.len(), 1);
     }
 
     #[test]
