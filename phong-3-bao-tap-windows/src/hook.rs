@@ -800,7 +800,15 @@ unsafe extern "system" fn ll_mouse_proc(
         }
 
         match wparam.0 as u32 {
+            WM_LBUTTONUP | WM_RBUTTONUP => {
+                let mouse = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+                crate::tray::finish_click(mouse.pt);
+            }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                if wparam.0 as u32 != WM_MBUTTONDOWN {
+                    let mouse = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+                    crate::tray::capture_click(mouse.pt, mouse.time);
+                }
                 crate::dlog!("MOUSE_CLICK → RESET");
                 CTRL_SHIFT_PENDING.store(false, Ordering::Relaxed);
                 with_ctrl_tap_state(|st| st.on_cancel());

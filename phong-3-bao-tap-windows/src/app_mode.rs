@@ -3,6 +3,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn captured_tray_target_is_invalidated_only_by_later_external_activation() {
+        let mut capture = TrayCapture::new(Some("editor".into()), 100);
+        capture.observe(99, true);
+        assert_eq!(capture.target(), Some("editor"));
+        capture.observe(101, false);
+        assert_eq!(capture.target(), Some("editor"));
+        capture.observe(102, true);
+        assert_eq!(capture.target(), None);
+        assert!(AppModes::default().tray_choice(&capture).is_none());
+        capture.observe(103, true);
+        assert_eq!(capture.target(), None);
+        assert_eq!(TrayCapture::new(None, 100).target(), None);
+    }
+
+    #[test]
+    fn tray_choice_changes_only_captured_app_and_next_keyboard_choice_replaces_it() {
+        let mut modes = AppModes::default();
+        modes.learn(Some("editor".into()), false);
+        modes.learn(Some("browser".into()), true);
+        let capture = TrayCapture::new(Some("editor".into()), 100);
+        let (target, choice) = modes.tray_choice(&capture).unwrap();
+        modes.learn(Some(target.clone()), choice);
+        assert_eq!(modes.preferences.get("editor"), Some(&true));
+        assert_eq!(modes.preferences.get("browser"), Some(&true));
+        modes.learn(Some(target), false);
+        assert_eq!(modes.preferences.get("editor"), Some(&false));
+    }
+
+    #[test]
     fn restores_seeded_modes_and_defaults_without_learning() {
         let mut modes = AppModes::default();
         modes.preferences.insert(r"c:\apps\code.exe".into(), false);
@@ -86,7 +115,54 @@ struct AppModes {
     preferences: HashMap<String, bool>,
 }
 
+struct TrayCapture {
+    target: Option<String>,
+    tick: u32,
+}
+
+impl TrayCapture {
+    fn new(target: Option<String>, tick: u32) -> Self { Self { target, tick } }
+    fn observe(&mut self, tick: u32, external: bool) {
+        if external && (tick.wrapping_sub(self.tick) as i32) > 0 { self.target = None; }
+    }
+    fn target(&self) -> Option<&str> { self.target.as_deref() }
+}
+
+static TRAY_CAPTURE: Mutex<Option<TrayCapture>> = Mutex::new(None);
+
+pub fn capture_tray_target(tick: u32) {
+    if let Ok(mut capture) = TRAY_CAPTURE.lock() {
+        *capture = Some(TrayCapture::new(target(), tick));
+    }
+}
+
+pub fn cancel_tray_target() {
+    if let Ok(mut capture) = TRAY_CAPTURE.lock() { *capture = None; }
+}
+
+pub fn tray_toggle() -> Option<bool> {
+    let captured = TRAY_CAPTURE.lock().ok()?.take()?;
+    let mut modes = MODES.lock().ok()?;
+    let (target, mode) = modes.tray_choice(&captured)?;
+    let mut guard = crate::ENGINE.lock().ok()?;
+    let state = guard.as_mut()?;
+    // The captured app's mode remains the source even when the menu owns focus.
+    let prior = !mode;
+    if state.viet_mode != prior {
+        state.viet_mode = prior;
+        state.engine.set_viet_mode(prior);
+    }
+    state.toggle_viet_mode();
+    modes.learn(Some(target), mode);
+    Some(mode)
+}
+
 impl AppModes {
+    fn tray_choice(&self, capture: &TrayCapture) -> Option<(String, bool)> {
+        let target = capture.target()?.to_owned();
+        let mode = !self.preferences.get(&target).copied().unwrap_or(true);
+        Some((target, mode))
+    }
     fn activate(&mut self, target: Option<String>) -> Option<bool> {
         if self.current == target {
             return None;
@@ -184,6 +260,7 @@ pub fn reconcile() {
 }
 
 pub fn keyboard_toggle() -> Option<bool> {
+    cancel_tray_target();
     let current = target();
     let mut modes = MODES.lock().ok()?;
     if let Some(mode) = modes.activate(current.clone()) {
@@ -200,12 +277,22 @@ pub fn keyboard_toggle() -> Option<bool> {
 unsafe extern "system" fn foreground_event(
     _: HWINEVENTHOOK,
     _: u32,
-    _: HWND,
+    event_hwnd: HWND,
     _: i32,
     _: i32,
     _: u32,
-    _: u32,
+    event_time: u32,
 ) {
+    let mut pid = 0;
+    GetWindowThreadProcessId(event_hwnd, Some(&mut pid));
+    let mut class = [0u16; 128];
+    let len = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(event_hwnd, &mut class);
+    let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
+    let external = pid != 0 && pid != windows::Win32::System::Threading::GetCurrentProcessId()
+        && class != "Shell_TrayWnd" && class != "NotifyIconOverflowWindow";
+    if let Ok(mut capture) = TRAY_CAPTURE.lock() {
+        if let Some(capture) = capture.as_mut() { capture.observe(event_time, external); }
+    }
     crate::send::update_backspace_method();
     reconcile();
 }

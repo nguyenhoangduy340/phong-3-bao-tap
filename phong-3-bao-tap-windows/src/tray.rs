@@ -1,6 +1,7 @@
 //! Icon khay hệ thống và menu ngữ cảnh
 
 use crate::{ENGINE, WM_P3BT_TRAY};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -42,7 +43,36 @@ const IDM_MACROTBL: u16 = 406;
 const IDM_OPT_MACRO: u16 = 304;
 const IDM_EXIT: u16 = 900;
 
+static TRAY_WINDOW: AtomicIsize = AtomicIsize::new(0);
+static TRAY_MOUSE_DOWN: AtomicBool = AtomicBool::new(false);
+
+fn is_tray_point(point: POINT) -> bool {
+    let hwnd = HWND(TRAY_WINDOW.load(Ordering::Relaxed) as *mut _);
+    if hwnd.0.is_null() { return false; }
+    let id = NOTIFYICONIDENTIFIER {
+        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    unsafe { Shell_NotifyIconGetRect(&id) }.is_ok_and(|rect|
+        point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom)
+}
+
+pub fn capture_click(point: POINT, tick: u32) {
+    let hit = is_tray_point(point);
+    TRAY_MOUSE_DOWN.store(hit, Ordering::Relaxed);
+    if hit { crate::app_mode::capture_tray_target(tick); }
+}
+
+pub fn finish_click(point: POINT) {
+    if TRAY_MOUSE_DOWN.swap(false, Ordering::Relaxed) && !is_tray_point(point) {
+        crate::app_mode::cancel_tray_target();
+    }
+}
+
 pub fn create_tray_icon(hwnd: HWND, viet_mode: bool) {
+    TRAY_WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
     let icon_id = if viet_mode { IDI_ICON_V } else { IDI_ICON_E };
     let mut tip = [0u16; 128];
     let tip_str: Vec<u16> = "Phong 3 Bão Táp - Bộ gõ tiếng Việt"
@@ -109,18 +139,7 @@ pub fn handle_tray_message(hwnd: HWND, lparam: LPARAM) {
     match msg {
         WM_RBUTTONUP => show_context_menu(hwnd),
         WM_LBUTTONUP => {
-            // Nhấp trái: chuyển chế độ tiếng Việt
-            let viet_mode;
-            if let Ok(mut guard) = ENGINE.lock() {
-                if let Some(state) = guard.as_mut() {
-                    state.toggle_viet_mode();
-                    viet_mode = state.viet_mode;
-                } else {
-                    return;
-                }
-            } else {
-                return;
-            }
+            let Some(viet_mode) = crate::app_mode::tray_toggle() else { return; };
             update_tray_icon(hwnd, viet_mode);
             crate::config::save();
         }
@@ -265,14 +284,23 @@ fn show_context_menu(hwnd: HWND) {
         windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).ok();
 
         let _ = SetForegroundWindow(hwnd);
-        let _ = TrackPopupMenu(menu, TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, None);
+        let selected = TrackPopupMenu(menu, TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, None).0 as u16;
         PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0)).ok();
 
         DestroyMenu(menu).ok();
+        if selected != 0 { handle_menu_command(hwnd, selected); }
+        crate::app_mode::cancel_tray_target();
     }
 }
 
 pub fn handle_menu_command(hwnd: HWND, id: u16) {
+    if id == IDM_VIET_MODE {
+        if let Some(vm) = crate::app_mode::tray_toggle() {
+            update_tray_icon(hwnd, vm);
+            crate::config::save();
+        }
+        return;
+    }
     let mut guard = match ENGINE.lock() {
         Ok(g) => g,
         Err(_) => return,
@@ -283,13 +311,6 @@ pub fn handle_menu_command(hwnd: HWND, id: u16) {
     };
 
     match id {
-        IDM_VIET_MODE => {
-            state.toggle_viet_mode();
-            let vm = state.viet_mode;
-            drop(guard);
-            update_tray_icon(hwnd, vm);
-            crate::config::save();
-        }
         // Kiểu gõ
         IDM_IM_TELEX => { state.set_input_method(0); drop(guard); crate::config::save(); }
         IDM_IM_STELEX => { state.set_input_method(1); drop(guard); crate::config::save(); }
