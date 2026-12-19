@@ -42,7 +42,6 @@ pub struct HotkeySettings {
 pub static HOTKEY_SETTINGS: LazyLock<Mutex<HotkeySettings>> =
     LazyLock::new(|| Mutex::new(HotkeySettings::default()));
 
-pub const HOTKEY_ID_TOGGLE: i32 = 9000;
 pub const HOTKEY_ID_CUSTOM_BASE: i32 = 9100;
 
 static HK_OPEN: AtomicBool = AtomicBool::new(false);
@@ -146,7 +145,6 @@ pub fn unregister_hotkeys(hwnd: HWND) {
     let max_custom = (CS_IDS.len() + IM_NAMES.len()) as i32;
     // SAFETY: Unregisters hotkey IDs previously registered on `hwnd`.
     unsafe {
-        let _ = UnregisterHotKey(hwnd, HOTKEY_ID_TOGGLE);
         for i in 0..max_custom {
             let _ = UnregisterHotKey(hwnd, HOTKEY_ID_CUSTOM_BASE + i);
         }

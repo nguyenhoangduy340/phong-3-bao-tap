@@ -446,6 +446,24 @@ mod tests {
     }
 
     #[test]
+    fn obsolete_language_hotkey_messages_do_not_toggle_the_mode() {
+        with_temp_env(|_| {
+            use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+            use windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY;
+
+            for _ in 0..2 {
+                // 9000 was the language toggle ID. Language switches now
+                // happen in the hook before any UI notification is queued.
+                unsafe { crate::wnd_proc(HWND::default(), WM_HOTKEY, WPARAM(9000), LPARAM(0)) };
+                let engine = crate::ENGINE.lock().unwrap();
+                let state = engine.as_ref().unwrap();
+                assert!(state.viet_mode);
+                assert!(state.startup_viet_mode);
+            }
+        });
+    }
+
+    #[test]
     fn test_automatic_mode_change_does_not_replace_startup_setting_on_save() {
         with_temp_env(|dir| {
             fs::write(dir.join("config.json"), r#"{"viet_mode":false}"#).unwrap();

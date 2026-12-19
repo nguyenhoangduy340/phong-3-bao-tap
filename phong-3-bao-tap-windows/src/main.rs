@@ -258,13 +258,8 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_HOTKEY => {
             let id = wparam.0 as i32;
-            if id == crate::hotkey::HOTKEY_ID_TOGGLE {
-                if let Some(vm) = app_mode::unattributed_toggle() {
-                        tray::update_tray_icon(hwnd, vm);
-                        config::save();
-                        osd::show(if vm { "Tiếng Việt" } else { "English" });
-                }
-            } else if let Some(ch) = crate::hotkey::custom_hotkey_for_id(id) {
+            // Language toggles are accepted by the hook, which owns foreground attribution.
+            if let Some(ch) = crate::hotkey::custom_hotkey_for_id(id) {
                 use crate::hotkey::HkKind;
                 match ch.kind {
                     HkKind::Cs => {
