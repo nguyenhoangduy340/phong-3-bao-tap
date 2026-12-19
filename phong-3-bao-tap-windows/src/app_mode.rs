@@ -197,6 +197,15 @@ pub fn keyboard_toggle() -> Option<bool> {
     Some(mode)
 }
 
+/// WM_HOTKEY has no foreground identity; a delayed message must not teach
+/// whichever application happens to be active when it is dispatched.
+pub fn unattributed_toggle() -> Option<bool> {
+    let mut guard = crate::ENGINE.lock().ok()?;
+    let state = guard.as_mut()?;
+    state.toggle_viet_mode();
+    Some(state.viet_mode)
+}
+
 unsafe extern "system" fn foreground_event(
     _: HWINEVENTHOOK,
     _: u32,

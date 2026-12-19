@@ -259,7 +259,7 @@ unsafe extern "system" fn wnd_proc(
         WM_HOTKEY => {
             let id = wparam.0 as i32;
             if id == crate::hotkey::HOTKEY_ID_TOGGLE {
-                if let Some(vm) = app_mode::keyboard_toggle() {
+                if let Some(vm) = app_mode::unattributed_toggle() {
                         tray::update_tray_icon(hwnd, vm);
                         config::save();
                         osd::show(if vm { "Tiếng Việt" } else { "English" });
