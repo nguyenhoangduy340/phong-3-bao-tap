@@ -13,6 +13,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 static HOOK_RAW: AtomicIsize = AtomicIsize::new(0);
 static MOUSE_HOOK_RAW: AtomicIsize = AtomicIsize::new(0);
 static MAIN_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn request_icon_refresh() {
+    let tid = MAIN_THREAD_ID.load(Ordering::Relaxed);
+    if tid != 0 {
+        unsafe { let _ = PostThreadMessageW(tid, WM_P3BT_UPDATE_ICON, WPARAM(0), LPARAM(0)); }
+    }
+}
 /// Theo dõi cửa sổ nền để cập nhật phương thức backspace
 static LAST_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 /// Đặt sau Ctrl+Shift toggle để bỏ qua chu kỳ keyup tiếp theo
@@ -229,6 +236,13 @@ unsafe extern "system" fn ll_keyboard_proc(
         return call_next(code, wparam, lparam);
     }
 
+    // A keyboard event can arrive before the foreground notification.
+    let foreground = GetForegroundWindow().0 as isize;
+    if LAST_FOREGROUND.swap(foreground, Ordering::Relaxed) != foreground {
+        crate::send::update_backspace_method();
+    }
+    crate::app_mode::reconcile();
+
     // ── BẢO MẬT: VM/RDP pass-through TRƯỚC khi log bất cứ gì ──
     // Khi foreground là VMware/VirtualBox/RDP, user có thể đang gõ password
     // login OS trong guest. Hook KHÔNG được log vkCode/scanCode vì đó là
@@ -265,17 +279,12 @@ unsafe extern "system" fn ll_keyboard_proc(
                     let _ = with_ctrl_tap_state(|st| st.on_ctrl_up());
                 }
                 crate::dlog!("  CTRL_SHIFT_TOGGLE (keyup => execute pending)");
-                if let Ok(mut guard) = ENGINE.try_lock() {
-                    if let Some(state) = guard.as_mut() {
-                        state.toggle_viet_mode();
-                        let vm = state.viet_mode;
-                        drop(guard);
+                if let Some(vm) = crate::app_mode::keyboard_toggle() {
                         JUST_TOGGLED.store(true, Ordering::Relaxed);
                         let tid = MAIN_THREAD_ID.load(Ordering::Relaxed);
                         let _ = PostThreadMessageW(tid, WM_P3BT_UPDATE_ICON, WPARAM(vm as usize), LPARAM(0));
                         crate::config::save();
                         crate::osd::show(if vm { "Tiếng Việt" } else { "English" });
-                    }
                 }
             } else if is_ctrl_key && with_ctrl_tap_state(|st| st.on_ctrl_up()) {
                 crate::dlog!("  CTRL_TAP_SUPPRESS_MACRO (keyup)");
@@ -335,16 +344,6 @@ unsafe extern "system" fn ll_keyboard_proc(
             }
         }
 
-        // Cập nhật phương thức backspace khi app thay đổi
-        let prev_fg = LAST_FOREGROUND.swap(fg, Ordering::Relaxed);
-        if fg != prev_fg {
-            #[cfg(feature = "debug_hook")]
-            {
-                let exe = crate::blacklist::get_foreground_exe_cached();
-                crate::debug_log::log(&format!("  FG_CHANGED 0x{:X} -> 0x{:X} exe={:?}", prev_fg, fg, exe));
-            }
-            crate::send::update_backspace_method();
-        }
     }
 
     // Các cửa sổ của Phong 3 Bão Táp mặc định pass-through, trừ các ô nhập liệu Gõ tắt
@@ -406,17 +405,12 @@ unsafe extern "system" fn ll_keyboard_proc(
                 let need_shift = hk.toggle_mods & 4 != 0;
                 if ctrl == need_ctrl && alt == need_alt && shift == need_shift && !win {
                     drop(hk);
-                    if let Ok(mut guard) = ENGINE.try_lock() {
-                        if let Some(state) = guard.as_mut() {
-                            state.toggle_viet_mode();
-                            let vm = state.viet_mode;
-                            drop(guard);
+                    if let Some(vm) = crate::app_mode::keyboard_toggle() {
                             JUST_TOGGLED.store(true, Ordering::Relaxed);
                             let tid = MAIN_THREAD_ID.load(Ordering::Relaxed);
                             let _ = PostThreadMessageW(tid, WM_P3BT_UPDATE_ICON, WPARAM(vm as usize), LPARAM(0));
                             crate::config::save();
                             crate::osd::show(if vm { "Tiếng Việt" } else { "English" });
-                        }
                     }
                     // Chặn phím gốc để app đang focus không nhận (vd: Alt+Z không gõ 'z')
                     with_ctrl_tap_state(|st| st.on_non_modifier_key());

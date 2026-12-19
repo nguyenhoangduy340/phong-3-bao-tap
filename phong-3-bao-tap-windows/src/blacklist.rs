@@ -47,6 +47,10 @@ fn check_exe_in_blacklist(exe: Option<&str>) -> Option<bool> {
     Some(list.iter().any(|b| b.eq_ignore_ascii_case(exe_name)))
 }
 
+pub(crate) fn is_excluded(exe: &str) -> Option<bool> {
+    check_exe_in_blacklist(Some(exe))
+}
+
 fn resolve_for_hwnd<F, G>(
     hwnd: isize,
     resolve_exe: F,
@@ -148,6 +152,11 @@ pub fn foreground_blacklist_status() -> (isize, bool) {
 }
 
 fn exe_from_hwnd(hwnd: HWND) -> Option<String> {
+    let (path, _) = path_from_hwnd(hwnd)?;
+    path.rsplit('\\').next().map(str::to_owned)
+}
+
+pub(crate) fn path_from_hwnd(hwnd: HWND) -> Option<(String, u32)> {
     if hwnd.0.is_null() {
         return None;
     }
@@ -160,7 +169,7 @@ fn exe_from_hwnd(hwnd: HWND) -> Option<String> {
         let process = OwnedHandle(
             OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?,
         );
-        let mut buf = [0u16; 512];
+        let mut buf = [0u16; 32768];
         let mut len = buf.len() as u32;
         QueryFullProcessImageNameW(
             process.0,
@@ -170,7 +179,7 @@ fn exe_from_hwnd(hwnd: HWND) -> Option<String> {
         )
         .ok()?;
         let path = String::from_utf16_lossy(&buf[..len as usize]);
-        path.rsplit('\\').next().map(|s| s.to_string())
+        Some((path, pid))
     }
 }
 

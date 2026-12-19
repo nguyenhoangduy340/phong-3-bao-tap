@@ -84,6 +84,10 @@ const VM_APPS: &[&str] = &[
     "vncviewer.exe",                                     // VNC
 ];
 
+pub(crate) fn is_vm_executable(name: &str) -> bool {
+    VM_APPS.iter().any(|app| app.eq_ignore_ascii_case(name))
+}
+
 /// Kiểm tra và cập nhật phương thức xuất dựa trên ứng dụng hiện tại.
 /// Gọi từ hook mỗi lần foreground thay đổi.
 pub fn update_backspace_method() {
@@ -91,7 +95,7 @@ pub fn update_backspace_method() {
 
     // Detect VM/RDP: pass-through hoàn toàn
     let is_vm = exe.as_ref()
-        .map(|e| VM_APPS.iter().any(|app| app.eq_ignore_ascii_case(e)))
+        .map(|e| is_vm_executable(e))
         .unwrap_or(false);
     IS_VM.store(is_vm, Ordering::Relaxed);
     if is_vm {

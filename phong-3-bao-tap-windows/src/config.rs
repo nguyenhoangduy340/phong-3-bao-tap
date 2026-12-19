@@ -226,6 +226,7 @@ fn apply_config(cfg: &ConfigFile, apply_custom_hotkeys: bool) -> bool {
             }
             state.output_charset = cfg.output_charset;
             state.viet_mode = cfg.viet_mode;
+            state.startup_viet_mode = cfg.viet_mode;
             state.engine.set_viet_mode(cfg.viet_mode);
             state.spell_check = cfg.spell_check;
             state.free_marking = cfg.free_marking;
@@ -336,7 +337,7 @@ pub fn save_to_dir(dir: &Path) {
         };
         cfg.input_method = s.input_method;
         cfg.output_charset = s.output_charset;
-        cfg.viet_mode = s.viet_mode;
+        cfg.viet_mode = s.startup_viet_mode;
         cfg.spell_check = s.spell_check;
         cfg.free_marking = s.free_marking;
         cfg.modern_style = s.modern_style;
@@ -442,6 +443,23 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         f(&dir);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_automatic_mode_change_does_not_replace_startup_setting_on_save() {
+        with_temp_env(|dir| {
+            fs::write(dir.join("config.json"), r#"{"viet_mode":false}"#).unwrap();
+            load_from_dir(dir);
+            {
+                let mut engine = crate::ENGINE.lock().unwrap();
+                let state = engine.as_mut().unwrap();
+                state.viet_mode = true;
+                state.engine.set_viet_mode(true);
+            }
+            save_to_dir(dir);
+            let saved: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("config.json")).unwrap()).unwrap();
+            assert_eq!(saved["viet_mode"], false);
+        });
     }
 
     #[test]

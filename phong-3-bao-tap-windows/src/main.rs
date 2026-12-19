@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod blacklist;
+mod app_mode;
 mod config;
 pub mod debug_log;
 mod gui;
@@ -44,6 +45,7 @@ pub struct EngineState {
     pub input_method: i32,
     pub output_charset: i32,
     pub viet_mode: bool,
+    pub startup_viet_mode: bool,
     pub spell_check: bool,
     pub free_marking: bool,
     pub modern_style: bool,
@@ -69,6 +71,7 @@ impl EngineState {
             input_method: 1,
             output_charset: 1,
             viet_mode: true,
+            startup_viet_mode: true,
             spell_check: true,
             free_marking: true,
             modern_style: true,
@@ -92,6 +95,7 @@ impl EngineState {
 
     pub fn toggle_viet_mode(&mut self) {
         self.viet_mode = !self.viet_mode;
+        self.startup_viet_mode = self.viet_mode;
         self.engine.set_viet_mode(self.viet_mode);
         self.engine.reset();
     }
@@ -145,6 +149,10 @@ fn main() {
     // Tải cài đặt đã lưu
     config::load();
 
+    let foreground_observer = app_mode::install_observer();
+    send::update_backspace_method();
+    app_mode::reconcile();
+
     // Tạo cửa sổ ẩn cho message pump
     let hwnd = create_hidden_window();
     if hwnd == HWND::default() {
@@ -185,7 +193,8 @@ fn main() {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
             if msg.message == WM_P3BT_UPDATE_ICON {
-                let viet_mode = msg.wParam.0 != 0;
+                let viet_mode = ENGINE.lock().ok()
+                    .and_then(|g| g.as_ref().map(|s| s.viet_mode)).unwrap_or(true);
                 tray::update_tray_icon(hwnd, viet_mode);
             }
             let _ = TranslateMessage(&msg);
@@ -195,6 +204,7 @@ fn main() {
 
     // Dọn dẹp
     hook::uninstall_hook();
+    app_mode::uninstall_observer(foreground_observer);
     tray::remove_tray_icon(hwnd);
 }
 
@@ -249,15 +259,10 @@ unsafe extern "system" fn wnd_proc(
         WM_HOTKEY => {
             let id = wparam.0 as i32;
             if id == crate::hotkey::HOTKEY_ID_TOGGLE {
-                if let Ok(mut guard) = ENGINE.lock() {
-                    if let Some(state) = guard.as_mut() {
-                        state.toggle_viet_mode();
-                        let vm = state.viet_mode;
-                        drop(guard);
+                if let Some(vm) = app_mode::keyboard_toggle() {
                         tray::update_tray_icon(hwnd, vm);
                         config::save();
                         osd::show(if vm { "Tiếng Việt" } else { "English" });
-                    }
                 }
             } else if let Some(ch) = crate::hotkey::custom_hotkey_for_id(id) {
                 use crate::hotkey::HkKind;
