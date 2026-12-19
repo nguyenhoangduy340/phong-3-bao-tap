@@ -232,6 +232,16 @@ impl AppModes {
 static MODES: std::sync::LazyLock<Mutex<AppModes>> =
     std::sync::LazyLock::new(|| Mutex::new(AppModes::default()));
 
+pub fn load_preferences(preferences: HashMap<String, bool>) {
+    if let Ok(mut modes) = MODES.lock() {
+        *modes = AppModes { preferences, ..AppModes::default() };
+    }
+}
+
+pub fn preferences() -> HashMap<String, bool> {
+    MODES.lock().unwrap_or_else(|err| err.into_inner()).preferences.clone()
+}
+
 static IDENTITY_CACHE: Mutex<Option<(isize, u32, String)>> = Mutex::new(None);
 
 fn eligible_identity(
@@ -300,7 +310,10 @@ fn apply(mode: bool) {
 
 /// Reconcile with the current foreground rather than a potentially stale event payload.
 pub fn reconcile() {
-    let current = target();
+    reconcile_target(target());
+}
+
+pub(crate) fn reconcile_target(current: Option<String>) {
     if let Ok(mut modes) = MODES.lock() {
         if let Some(mode) = modes.activate(current) {
             apply(mode);
@@ -310,7 +323,10 @@ pub fn reconcile() {
 
 pub fn keyboard_toggle() -> Option<bool> {
     cancel_tray_target();
-    let current = target();
+    toggle_for_target(target())
+}
+
+pub(crate) fn toggle_for_target(current: Option<String>) -> Option<bool> {
     let mut modes = MODES.lock().ok()?;
     if let Some(mode) = modes.activate(current.clone()) {
         apply(mode);

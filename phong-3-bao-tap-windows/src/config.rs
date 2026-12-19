@@ -1,6 +1,7 @@
 //! Lưu/tải cấu hình vào `%APPDATA%\phong-3-bao-tap\config.json` và gõ tắt vào `macros.txt`.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,15 @@ use std::sync::Mutex;
 use phong_3_bao_tap_engine::macro_table::{decode_evkey_bytes, MacroTable};
 
 /// Bảo vệ debounce: khi đã lên lịch lưu, bỏ qua các lần trùng.
-static SAVE_PENDING: Mutex<bool> = Mutex::new(false);
+#[derive(Default)]
+struct PendingSave {
+    scheduled: bool,
+    dirty: bool,
+}
+
+static SAVE_PENDING: Mutex<PendingSave> =
+    Mutex::new(PendingSave { scheduled: false, dirty: false });
+static CONFIG_WRITER: Mutex<()> = Mutex::new(());
 static LOADED: AtomicBool = AtomicBool::new(false);
 static ATOMIC_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -47,6 +56,7 @@ struct ConfigFile {
     #[serde(skip_serializing)]
     cs_hotkeys: Option<Vec<CustomHotkeyEntry>>,
     blacklist: Vec<String>,
+    app_modes: HashMap<String, bool>,
 }
 
 impl Default for ConfigFile {
@@ -64,6 +74,7 @@ impl Default for ConfigFile {
             custom_hotkeys: Vec::new(),
             cs_hotkeys: None,
             blacklist: Vec::new(),
+            app_modes: HashMap::new(),
         }
     }
 }
@@ -164,6 +175,7 @@ pub fn load_from_dir(dir: &Path) {
                 if apply_config(&cfg, has_custom_hk || has_cs_hk) {
                     needs_rewrite = true;
                 }
+                crate::app_mode::load_preferences(cfg.app_modes);
             } else if !data.trim().is_empty() {
                 let corrupt_path = dir.join("config.json.corrupt");
                 let _ = write_atomic(&corrupt_path, data.as_bytes());
@@ -291,50 +303,64 @@ fn can_schedule_save() -> bool {
 
 /// Lưu cài đặt hiện tại ra đĩa (`config.json`). Có debounce — không đụng `macros.txt`.
 pub fn save() {
-    if !can_schedule_save() {
+    if !can_schedule_save() || !mark_save_pending() {
         return;
-    }
-    {
-        let mut pending = match SAVE_PENDING.lock() {
-            Ok(p) => p,
-            Err(_) => return,
-        };
-        if *pending {
-            return;
-        }
-        *pending = true;
     }
 
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(200));
-        if let Ok(mut p) = SAVE_PENDING.lock() {
-            *p = false;
-        }
-        do_save();
+        flush_pending();
     });
 }
 
-fn do_save() {
+fn mark_save_pending() -> bool {
+    let Ok(mut pending) = SAVE_PENDING.lock() else { return false };
+    pending.dirty = true;
+    !std::mem::replace(&mut pending.scheduled, true)
+}
+
+pub fn flush_pending() {
     if !can_schedule_save() {
         return;
     }
     if let Some(dir) = config_dir() {
-        save_to_dir(&dir);
+        flush_pending_to_dir(&dir);
+    }
+}
+
+fn flush_pending_to_dir(dir: &Path) {
+    let Ok(_writer) = CONFIG_WRITER.lock() else { return };
+    {
+        let Ok(mut pending) = SAVE_PENDING.lock() else { return };
+        pending.scheduled = false;
+        if !std::mem::take(&mut pending.dirty) {
+            return;
+        }
+    }
+    if let Err(_err) = write_current_config(dir) {
+        if let Ok(mut pending) = SAVE_PENDING.lock() {
+            pending.dirty = true;
+        }
+        crate::dlog!("[config] save failed: {}", _err);
     }
 }
 
 /// Ghi `config.json` vào thư mục chỉ định (không bao gồm macros, không ghi đè `macros.txt`).
 pub fn save_to_dir(dir: &Path) {
-    let mut cfg = ConfigFile::default();
+    if let Ok(_writer) = CONFIG_WRITER.lock() {
+        let _ = write_current_config(dir);
+    }
+}
+
+fn write_current_config(dir: &Path) -> Result<(), String> {
+    let mut cfg = ConfigFile {
+        app_modes: crate::app_mode::preferences(),
+        ..ConfigFile::default()
+    };
 
     {
-        let guard = match crate::ENGINE.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        let Some(s) = guard.as_ref() else {
-            return;
-        };
+        let guard = crate::ENGINE.lock().map_err(|err| err.to_string())?;
+        let s = guard.as_ref().ok_or("Engine is not initialized")?;
         cfg.input_method = s.input_method;
         cfg.output_charset = s.output_charset;
         cfg.viet_mode = s.startup_viet_mode;
@@ -367,9 +393,8 @@ pub fn save_to_dir(dir: &Path) {
         cfg.blacklist = list.clone();
     }
 
-    if let Ok(json) = serde_json::to_string_pretty(&cfg) {
-        let _ = write_atomic(&dir.join("config.json"), format!("{json}\n").as_bytes());
-    }
+    let json = serde_json::to_string_pretty(&cfg).map_err(|err| err.to_string())?;
+    write_atomic(&dir.join("config.json"), format!("{json}\n").as_bytes())
 }
 
 /// Lưu bảng gõ tắt hiện tại vào `%APPDATA%\phong-3-bao-tap\macros.txt` theo định dạng EVKey (atomic).
@@ -419,6 +444,8 @@ mod tests {
 
     fn with_temp_env<F: FnOnce(&Path)>(f: F) {
         let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        *SAVE_PENDING.lock().unwrap() = PendingSave::default();
+        crate::app_mode::load_preferences(HashMap::new());
         {
             let mut eng = crate::ENGINE.lock().unwrap_or_else(|e| e.into_inner());
             *eng = Some(crate::EngineState::new());
@@ -460,6 +487,84 @@ mod tests {
                 assert!(state.viet_mode);
                 assert!(state.startup_viet_mode);
             }
+        });
+    }
+
+    #[test]
+    fn per_app_modes_round_trip_and_legacy_defaults_to_empty() {
+        with_temp_env(|dir| {
+            let path = dir.join("config.json");
+            let legacy = r#"{"input_method":2,"viet_mode":false}"#;
+            fs::write(&path, legacy).unwrap();
+            load_from_dir(dir);
+            assert!(crate::app_mode::preferences().is_empty());
+            assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+
+            let editor = r"c:\apps\code.exe".to_owned();
+            crate::app_mode::load_preferences([(editor.clone(), false)].into());
+            save_to_dir(dir);
+            crate::app_mode::load_preferences(Default::default());
+            load_from_dir(dir);
+
+            assert_eq!(crate::app_mode::preferences(), [(editor, false)].into());
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["input_method"], 2);
+            assert_eq!(saved["viet_mode"], false);
+        });
+    }
+
+    #[test]
+    fn pending_mode_save_survives_failure_and_flushes_latest_choice() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        with_temp_env(|dir| {
+            let path = dir.join("config.json");
+            let app = r"c:\apps\code.exe".to_owned();
+            crate::app_mode::load_preferences([(app.clone(), true)].into());
+            save_to_dir(dir);
+            let previous = fs::read(&path).unwrap();
+
+            // Allow readers while denying replacement of the original file.
+            let hold = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+            assert_eq!(crate::app_mode::toggle_for_target(Some(app.clone())), Some(false));
+            assert!(mark_save_pending());
+            flush_pending_to_dir(dir);
+            assert_eq!(fs::read(&path).unwrap(), previous);
+            assert!(!crate::ENGINE.lock().unwrap().as_ref().unwrap().viet_mode);
+            drop(hold);
+
+            assert_eq!(crate::app_mode::toggle_for_target(Some(app.clone())), Some(true));
+            assert!(mark_save_pending());
+            assert_eq!(crate::app_mode::toggle_for_target(Some(app.clone())), Some(false));
+            assert!(!mark_save_pending());
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    crate::ENGINE.lock().unwrap().as_mut().unwrap().output_charset = 3;
+                    save_to_dir(dir);
+                });
+                flush_pending_to_dir(dir);
+            });
+            let saved: ConfigFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved.app_modes, [(app, false)].into());
+            assert_eq!(saved.output_charset, 3);
+            assert!(!SAVE_PENDING.lock().unwrap().dirty);
+        });
+    }
+
+    #[test]
+    fn startup_and_focus_restoration_do_not_schedule_a_save() {
+        with_temp_env(|dir| {
+            let path = dir.join("config.json");
+            let original = r#"{"viet_mode":false,"app_modes":{"editor":false}}"#;
+            fs::write(&path, original).unwrap();
+            load_from_dir(dir);
+            crate::app_mode::reconcile_target(Some("editor".into()));
+            crate::app_mode::reconcile_target(Some("browser".into()));
+            assert!(crate::ENGINE.lock().unwrap().as_ref().unwrap().viet_mode);
+            flush_pending_to_dir(dir);
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+            assert_eq!(crate::app_mode::preferences(), [("editor".into(), false)].into());
         });
     }
 

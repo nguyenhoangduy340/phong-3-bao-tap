@@ -205,6 +205,7 @@ fn main() {
     // Dọn dẹp
     hook::uninstall_hook();
     app_mode::uninstall_observer(foreground_observer);
+    config::flush_pending();
     tray::remove_tray_icon(hwnd);
 }
 
