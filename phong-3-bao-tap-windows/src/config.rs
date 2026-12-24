@@ -190,7 +190,14 @@ pub fn load_from_dir(dir: &Path) {
 
     // Tải bảng gõ tắt từ `%APPDATA%\phong-3-bao-tap\macros.txt`
     let macros_path = dir.join("macros.txt");
-    if let Ok(bytes) = fs::read(&macros_path) {
+    let macro_bytes = fs::read(&macros_path).or_else(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            Ok(include_bytes!("bundled_macros.txt").to_vec())
+        } else {
+            Err(err)
+        }
+    });
+    if let Ok(bytes) = macro_bytes {
         if let Ok(text) = decode_evkey_bytes(&bytes) {
             if let Ok(mut guard) = crate::ENGINE.lock() {
                 if let Some(state) = guard.as_mut() {
@@ -778,6 +785,24 @@ mod tests {
             let rewritten = fs::read_to_string(dir.join("config.json")).unwrap();
             assert!(!rewritten.contains("\"macros\""));
             assert!(!rewritten.contains(admin_key));
+        });
+    }
+
+    #[test]
+    fn bundled_macros_are_loaded_only_when_no_local_table_exists() {
+        with_temp_env(|dir| {
+            load_from_dir(dir);
+            let engine = crate::ENGINE.lock().unwrap();
+            let table = &engine.as_ref().unwrap().engine.macro_table;
+            assert!(!table.is_empty());
+            drop(engine);
+
+            let path = dir.join("macros.txt");
+            fs::write(&path, "").unwrap();
+            load_from_dir(dir);
+            let engine = crate::ENGINE.lock().unwrap();
+            assert!(engine.as_ref().unwrap().engine.macro_table.is_empty());
+            assert!(fs::read(&path).unwrap().is_empty());
         });
     }
 

@@ -1,0 +1,193 @@
+ <<Đây là dòng làm dấu Unicode, không được sửa hoặc xoá dòng này>> 
+h||giờ
+j||gì
+k||không
+r||rồi
+1m||một mình
+ae||anh em
+ảh||ảnh hưởng
+bh||bao giờ
+bk||bách khoa
+bm||bỏ mẹ
+bn||bao nhiêu
+bt||bài tập
+bv||bệnh viện
+cđ||cao đẳng
+cf||cà phê
+ch||cửa hàng
+cn||chủ nhật
+cx||cũng
+dc||được
+dr||để
+dx||đã
+đb||đặc biệt
+đc||địa chỉ
+đh||đại học
+đk||điều kiện
+đn||Đà Nẵng
+đr||đúng rồi
+đt||điện thoại
+fb||Facebook
+fl||follow
+gd||giao dịch
+gđ||gia đình
+gg||Google
+hd||hướng dẫn
+hh||hào hứng
+hn||Hà Nội
+hp||hạnh phúc
+hs||học sinh
+hx||hàng xóm
+ig||Instagram
+ip||iPhone
+kb||không biết
+kh||khách hàng
+kn||kinh nghiệm
+kp||không phải
+kq||kết quả
+kt||kinh tế
+l3||lần lượt là
+lq||liên quan
+mh||màn hình
+mk||mật khẩu
+mn||mọi người
+ms||mới
+mt||máy tính
+nc||nói chuyện
+nd||nội dung
+ng||người
+nh||nhiều
+ns||nói
+nt||nhắn tin
+nv||nhân viên
+ny||người yêu
+os||Outsystems
+ph||phụ huynh
+pk||Phải không
+qc||quảng cáo
+qh||quan hệ
+qn||Quảng Nam
+qq||quần què
+qt||quan tâm
+sd||sử dụng
+sg||Sài Gòn
+sk||sức khỏe
+sp||support
+sv||sinh viên
+sx||sản xuất
+t2||thứ hai
+t3||thứ ba
+t4||thứ tư
+t5||thứ năm
+t6||thứ sáu
+t7||thứ bảy
+tb||thông báo
+td||tác dụng
+tg||thời gian
+tk||tài khoản
+tn||tin nhắn
+tp||thành phố
+tr||trời
+vd||ví dụ
+vđ||vấn đề
+vn||Việt Nam
+vp||văn phòng
+vs||với
+vt||viễn thông
+vv||vui vẻ
+vx||vẫn
+xd||xây dựng
+xđ||xác định
+xh||xã hội
+xq||xung quanh
+xs||xuất sắc
+yc||yêu cầu
+yt||Youtube
+acc||account
+ava||avatar
+bsi||bác sĩ
+bth||bình thường
+bxh||bảng xếp hạng
+cbi||chuẩn bị
+csg||cuộc sống
+cta||chúng ta
+ctr||con trai
+cty||công ty
+dhs||đéo hiểu sao
+dky||đăng ký
+dth||dễ thương
+dul||du lịch
+đky||đăng ký
+đtu||điện tử
+hni||hôm nay
+kbh||không bao giờ
+kcn||khu công nghiệp
+khs||không hiểu sao
+klq||không liên quan
+ksd||không sao đâu
+ktr||kiểm tra
+ktx||kí túc xá
+mbh||mũ bảo hiểm
+mqh||mối quan hệ
+mtr||môi trường
+mxh||mạng xã hội
+nch||nói chung
+ngc||ngược
+ngh||ngân hàng
+nhg||nhưng
+nhv||nhiệm vụ
+nhx||những
+nma||nhưng mà
+npp||nhà phân phối
+nsx||nhà sản xuất
+ntn||như thế nào
+nym||người yêu mới
+ppt||Powerpoint
+qtr||quan trọng
+sdt||số điện thoại
+sll||số lượng lớn
+sng||suy nghĩ
+snh||sinh nhật
+sph||sản phẩm
+ssh||so sánh
+str||story
+sup||sư phạm
+svđ||sân vận động
+thb||thông báo
+thc||thành công
+tiy||tình yêu
+trb||trung bình
+trc||trước
+trg||trong
+trh||trường hợp
+trl||trả lời
+ves||vệ sinh
+win||windows
+7bai||thất bại
+7duc||thất đức
+7the||thất thế
+bame||ba mẹ
+cgai||con gái
+chtr||chương trình
+cntt||công nghệ thông tin
+đ2c2||đường đường chính chính
+đbrr||đầu buồi rẻ rách
+đtvt||điện tử viễn thông
+hkia||hôm kia
+hnao||hôm nào
+hqua||hôm qua
+hsau||hôm sau
+lau2||lâu lâu
+mãi2||mãi mãi
+mess||Messenger
+micr||Microsoft
+phtr||phát triển
+pvan||phỏng vấn
+tele||Telegram
+tttp||trung tâm thành phố
+7than||thất thần
+7vong||thất vọng
+luôn2||luôn luôn
+pvien||phóng viên
+song2||song song
+msteam||Microsoft Teams
