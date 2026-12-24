@@ -3,18 +3,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn captured_tray_target_is_invalidated_only_by_later_external_activation() {
+    fn captured_tray_target_is_invalidated_by_same_tick_or_later_external_activation() {
         let mut capture = TrayCapture::new(Some("editor".into()), 100);
         capture.observe(99, true);
-        assert_eq!(capture.target(), Some("editor"));
+        assert_eq!(capture.target(Some("editor"), false), Some("editor"));
         capture.observe(101, false);
-        assert_eq!(capture.target(), Some("editor"));
-        capture.observe(102, true);
-        assert_eq!(capture.target(), None);
-        assert!(AppModes::default().tray_choice(&capture).is_none());
+        assert_eq!(capture.target(None, true), Some("editor"));
+        capture.observe(100, true);
+        assert_eq!(capture.target(None, true), None);
+        assert!(AppModes::default().tray_choice(&capture, None, true).is_none());
         capture.observe(103, true);
-        assert_eq!(capture.target(), None);
-        assert_eq!(TrayCapture::new(None, 100).target(), None);
+        assert_eq!(capture.target(Some("editor"), false), None);
+        assert_eq!(TrayCapture::new(None, 100).target(None, true), None);
+    }
+
+    #[test]
+    fn tray_choice_checks_live_foreground_before_delayed_activation_arrives() {
+        let mut modes = AppModes::default();
+        modes.learn(Some("editor".into()), false);
+        modes.learn(Some("browser".into()), true);
+        let capture = TrayCapture::new(Some("editor".into()), 100);
+
+        assert!(modes.tray_choice(&capture, Some("browser"), false).is_none());
+        assert!(modes.tray_choice(&capture, None, false).is_none());
+        assert_eq!(modes.tray_choice(&capture, None, true), Some(("editor".into(), true)));
+        assert_eq!(modes.preferences, [("editor".into(), false), ("browser".into(), true)].into());
+    }
+
+    #[test]
+    fn tray_capture_invalidates_after_timestamp_wraparound() {
+        let mut capture = TrayCapture::new(Some("editor".into()), u32::MAX);
+        capture.observe(0, true);
+        assert_eq!(capture.target(None, true), None);
     }
 
     #[test]
@@ -23,7 +43,7 @@ mod tests {
         modes.learn(Some("editor".into()), false);
         modes.learn(Some("browser".into()), true);
         let capture = TrayCapture::new(Some("editor".into()), 100);
-        let (target, choice) = modes.tray_choice(&capture).unwrap();
+        let (target, choice) = modes.tray_choice(&capture, Some("editor"), false).unwrap();
         modes.learn(Some(target.clone()), choice);
         assert_eq!(modes.preferences.get("editor"), Some(&true));
         assert_eq!(modes.preferences.get("browser"), Some(&true));
@@ -172,9 +192,15 @@ struct TrayCapture {
 impl TrayCapture {
     fn new(target: Option<String>, tick: u32) -> Self { Self { target, tick } }
     fn observe(&mut self, tick: u32, external: bool) {
-        if external && (tick.wrapping_sub(self.tick) as i32) > 0 { self.target = None; }
+        // Foreground and mouse events can arrive with the same millisecond timestamp.
+        if external && (tick.wrapping_sub(self.tick) as i32) >= 0 {
+            self.target = None;
+        }
     }
-    fn target(&self) -> Option<&str> { self.target.as_deref() }
+    fn target(&self, foreground: Option<&str>, tray_owns_focus: bool) -> Option<&str> {
+        let target = self.target.as_deref()?;
+        (tray_owns_focus || foreground == Some(target)).then_some(target)
+    }
 }
 
 static TRAY_CAPTURE: Mutex<Option<TrayCapture>> = Mutex::new(None);
@@ -191,10 +217,16 @@ pub fn cancel_tray_target() {
 
 pub fn tray_toggle() -> Option<bool> {
     let captured = TRAY_CAPTURE.lock().ok()?.take()?;
+    let foreground = unsafe { GetForegroundWindow() };
+    let tray_owns_focus = is_tray_foreground(foreground);
+    let foreground_target = if tray_owns_focus { None } else { target_for_window(foreground) };
     let mut modes = MODES.lock().ok()?;
-    let (target, mode) = modes.tray_choice(&captured)?;
+    let (target, mode) = modes.tray_choice(&captured, foreground_target.as_deref(), tray_owns_focus)?;
     let mut guard = crate::ENGINE.lock().ok()?;
     let state = guard.as_mut()?;
+    if unsafe { GetForegroundWindow() } != foreground {
+        return None;
+    }
     // The captured app's mode remains the source even when the menu owns focus.
     let prior = !mode;
     if state.viet_mode != prior {
@@ -207,8 +239,13 @@ pub fn tray_toggle() -> Option<bool> {
 }
 
 impl AppModes {
-    fn tray_choice(&self, capture: &TrayCapture) -> Option<(String, bool)> {
-        let target = capture.target()?.to_owned();
+    fn tray_choice(
+        &self,
+        capture: &TrayCapture,
+        foreground: Option<&str>,
+        tray_owns_focus: bool,
+    ) -> Option<(String, bool)> {
+        let target = capture.target(foreground, tray_owns_focus)?.to_owned();
         let mode = !self.preferences.get(&target).copied().unwrap_or(true);
         Some((target, mode))
     }
@@ -258,7 +295,10 @@ fn eligible_identity(
 }
 
 fn target() -> Option<String> {
-    let hwnd = unsafe { GetForegroundWindow() };
+    target_for_window(unsafe { GetForegroundWindow() })
+}
+
+fn target_for_window(hwnd: HWND) -> Option<String> {
     let mut pid = 0;
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -339,6 +379,27 @@ pub(crate) fn toggle_for_target(current: Option<String>) -> Option<bool> {
     Some(mode)
 }
 
+fn is_tray_foreground(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetShellWindow};
+
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == windows::Win32::System::Threading::GetCurrentProcessId() {
+            return true;
+        }
+        let mut shell_pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell_pid));
+        if pid == 0 || pid != shell_pid {
+            return false;
+        }
+        let mut class = [0u16; 128];
+        let len = GetClassNameW(hwnd, &mut class);
+        let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
+        matches!(class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow")
+    }
+}
+
 unsafe extern "system" fn foreground_event(
     _: HWINEVENTHOOK,
     _: u32,
@@ -348,15 +409,10 @@ unsafe extern "system" fn foreground_event(
     _: u32,
     event_time: u32,
 ) {
-    let mut pid = 0;
-    GetWindowThreadProcessId(event_hwnd, Some(&mut pid));
-    let mut class = [0u16; 128];
-    let len = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(event_hwnd, &mut class);
-    let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
-    let external = pid != 0 && pid != windows::Win32::System::Threading::GetCurrentProcessId()
-        && class != "Shell_TrayWnd" && class != "NotifyIconOverflowWindow";
     if let Ok(mut capture) = TRAY_CAPTURE.lock() {
-        if let Some(capture) = capture.as_mut() { capture.observe(event_time, external); }
+        if let Some(capture) = capture.as_mut() {
+            capture.observe(event_time, !is_tray_foreground(event_hwnd));
+        }
     }
     crate::send::update_backspace_method();
     reconcile();

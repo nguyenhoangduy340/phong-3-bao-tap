@@ -104,6 +104,30 @@ static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 /// keyup mồ côi (không có keydown gốc) → hỏng trạng thái bàn phím ảo.
 static BLOCKED_KEYS: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
 
+#[derive(Default)]
+struct ConfiguredToggleKey(AtomicU32);
+
+impl ConfiguredToggleKey {
+    fn is_held(&self, vk: u32) -> bool {
+        vk != 0 && self.0.load(Ordering::Relaxed) == vk
+    }
+
+    fn press(&self, vk: u32) -> bool {
+        self.0.swap(vk, Ordering::Relaxed) != vk
+    }
+
+    fn release(&self, vk: u32) -> bool {
+        self.is_held(vk)
+            && self.0.compare_exchange(vk, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+    }
+
+    fn reset(&self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+}
+
+static CONFIGURED_TOGGLE_KEY: ConfiguredToggleKey = ConfiguredToggleKey(AtomicU32::new(0));
+
 fn get_hook() -> HHOOK {
     HHOOK(HOOK_RAW.load(Ordering::Relaxed) as *mut _)
 }
@@ -177,6 +201,7 @@ pub fn reinstall_hook() {
         if !old.0.is_null() {
             let _ = UnhookWindowsHookEx(old);
         }
+        CONFIGURED_TOGGLE_KEY.reset();
         match SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) {
             Ok(hook) => {
                 HOOK_RAW.store(hook.0 as isize, Ordering::Relaxed);
@@ -236,6 +261,10 @@ unsafe extern "system" fn ll_keyboard_proc(
         return call_next(code, wparam, lparam);
     }
 
+    let key_down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+    // Clear the held shortcut even when the key-up goes to an excluded app.
+    let released_toggle = !key_down && CONFIGURED_TOGGLE_KEY.release(kb.vkCode);
+
     // A keyboard event can arrive before the foreground notification.
     let foreground = GetForegroundWindow().0 as isize;
     if LAST_FOREGROUND.swap(foreground, Ordering::Relaxed) != foreground {
@@ -263,7 +292,10 @@ unsafe extern "system" fn ll_keyboard_proc(
         "INCOMING wparam=0x{:X}", wparam.0);
 
     // Chỉ xử lý sự kiện key-down
-    if wparam.0 != WM_KEYDOWN as usize && wparam.0 != WM_SYSKEYDOWN as usize {
+    if !key_down {
+        if released_toggle {
+            return LRESULT(1);
+        }
         // Ctrl+Shift toggle: thực hiện khi nhả modifier mà chưa có phím khác xen giữa (#15)
         {
             let is_shift_key = kb.vkCode == VK_SHIFT.0 as u32
@@ -395,8 +427,13 @@ unsafe extern "system" fn ll_keyboard_proc(
         return call_next(code, wparam, lparam);
     }
 
-    // Phím tắt tùy chỉnh chuyển Việt/Anh: xử lý ngay trong hook để
-    // KHÔNG gây mất focus (RegisterHotKey sẽ kích hoạt hidden window).
+    // Consume repeated key-downs for the accepted shortcut until key-up,
+    // even if its modifiers have already been released.
+    if CONFIGURED_TOGGLE_KEY.is_held(kb.vkCode) {
+        return LRESULT(1);
+    }
+
+    // Accept the configured toggle in the hook while the target app has focus.
     if !crate::hotkey::is_toggle_builtin() {
         if let Ok(hk) = crate::hotkey::HOTKEY_SETTINGS.try_lock() {
             if hk.toggle_vk != 0 && kb.vkCode == hk.toggle_vk {
@@ -405,16 +442,16 @@ unsafe extern "system" fn ll_keyboard_proc(
                 let need_shift = hk.toggle_mods & 4 != 0;
                 if ctrl == need_ctrl && alt == need_alt && shift == need_shift && !win {
                     drop(hk);
-                    if let Some(vm) = crate::app_mode::keyboard_toggle() {
+                    if CONFIGURED_TOGGLE_KEY.press(kb.vkCode) {
+                        if let Some(vm) = crate::app_mode::keyboard_toggle() {
                             JUST_TOGGLED.store(true, Ordering::Relaxed);
-                            let tid = MAIN_THREAD_ID.load(Ordering::Relaxed);
-                            let _ = PostThreadMessageW(tid, WM_P3BT_UPDATE_ICON, WPARAM(vm as usize), LPARAM(0));
+                            request_icon_refresh();
                             crate::config::save();
                             crate::osd::show(if vm { "Tiếng Việt" } else { "English" });
+                        }
                     }
-                    // Chặn phím gốc để app đang focus không nhận (vd: Alt+Z không gõ 'z')
                     with_ctrl_tap_state(|st| st.on_non_modifier_key());
-                    return block_key(kb.vkCode);
+                    return LRESULT(1);
                 }
             }
         }
@@ -849,6 +886,20 @@ fn should_expand_trigger(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_toggle_accepts_one_key_down_until_matching_release() {
+        let key = ConfiguredToggleKey::default();
+        let shortcut = u32::from(b'Z');
+        assert!(!key.is_held(shortcut));
+        assert!(key.press(shortcut));
+        assert!(key.is_held(shortcut));
+        assert!(!key.release(u32::from(b'A')));
+        assert!(!key.press(shortcut));
+        assert!(key.release(shortcut));
+        assert!(!key.is_held(shortcut));
+        assert!(key.press(shortcut));
+    }
 
     #[test]
     fn test_should_expand_trigger_gates() {
