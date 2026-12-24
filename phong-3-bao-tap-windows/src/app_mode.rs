@@ -331,7 +331,7 @@ fn target_for_window(hwnd: HWND) -> Option<String> {
         Some(&path),
         pid == unsafe { windows::Win32::System::Threading::GetCurrentProcessId() },
         crate::blacklist::is_excluded(name),
-        crate::send::is_vm_executable(name),
+        crate::send::is_automatically_excluded(name),
     )
 }
 

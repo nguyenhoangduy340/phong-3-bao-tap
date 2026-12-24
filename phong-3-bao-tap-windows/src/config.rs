@@ -56,6 +56,7 @@ struct ConfigFile {
     #[serde(skip_serializing)]
     cs_hotkeys: Option<Vec<CustomHotkeyEntry>>,
     blacklist: Vec<String>,
+    automatic_exclusions: bool,
     app_modes: HashMap<String, bool>,
 }
 
@@ -74,6 +75,7 @@ impl Default for ConfigFile {
             custom_hotkeys: Vec::new(),
             cs_hotkeys: None,
             blacklist: Vec::new(),
+            automatic_exclusions: true,
             app_modes: HashMap::new(),
         }
     }
@@ -292,6 +294,7 @@ fn apply_config(cfg: &ConfigFile, apply_custom_hotkeys: bool) -> bool {
             }
         }
     }
+    crate::blacklist::set_automatic_exclusions(cfg.automatic_exclusions);
     crate::blacklist::invalidate_cache();
 
     healed
@@ -355,6 +358,7 @@ pub fn save_to_dir(dir: &Path) {
 fn write_current_config(dir: &Path) -> Result<(), String> {
     let mut cfg = ConfigFile {
         app_modes: crate::app_mode::preferences(),
+        automatic_exclusions: crate::blacklist::automatic_exclusions_enabled(),
         ..ConfigFile::default()
     };
 
@@ -446,6 +450,7 @@ mod tests {
         let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         *SAVE_PENDING.lock().unwrap() = PendingSave::default();
         crate::app_mode::load_preferences(HashMap::new());
+        crate::blacklist::set_automatic_exclusions(true);
         {
             let mut eng = crate::ENGINE.lock().unwrap_or_else(|e| e.into_inner());
             *eng = Some(crate::EngineState::new());
@@ -487,6 +492,32 @@ mod tests {
                 assert!(state.viet_mode);
                 assert!(state.startup_viet_mode);
             }
+        });
+    }
+
+    #[test]
+    fn automatic_exclusions_default_on_and_can_be_disabled_without_removing_manual_entries() {
+        with_temp_env(|dir| {
+            let path = dir.join("config.json");
+            fs::write(&path, r#"{"blacklist":["notepad.exe","mstsc.exe"]}"#).unwrap();
+            crate::blacklist::set_automatic_exclusions(false);
+            load_from_dir(dir);
+            assert!(crate::send::is_automatically_excluded("MSTSC.EXE"));
+
+            crate::blacklist::set_automatic_exclusions(false);
+            save_to_dir(dir);
+            crate::blacklist::set_automatic_exclusions(true);
+            load_from_dir(dir);
+
+            assert!(!crate::send::is_automatically_excluded("mstsc.exe"));
+            assert_eq!(crate::blacklist::is_excluded("notepad.exe"), Some(true));
+            assert_eq!(crate::blacklist::is_excluded("mstsc.exe"), Some(true));
+
+            crate::blacklist::set_automatic_exclusions(true);
+            save_to_dir(dir);
+            crate::blacklist::set_automatic_exclusions(false);
+            load_from_dir(dir);
+            assert!(crate::send::is_automatically_excluded("mstsc.exe"));
         });
     }
 

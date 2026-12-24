@@ -8,6 +8,7 @@
 use crate::P3BT_INJECTED_TAG;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::Win32::System::Console::*;
@@ -76,7 +77,7 @@ const CONSOLE_APPS: &[&str] = &[
 /// VMware fullscreen grab keyboard ở mức thấp. VirtualBox tương tự.
 /// RDP client cũng chuyển phím sang máy remote.
 /// Gõ tiếng Việt bên trong VM/RDP nên cài IME trong guest OS.
-const VM_APPS: &[&str] = &[
+pub(crate) const VM_APPS: &[&str] = &[
     "vmware.exe", "vmplayer.exe", "vmware-vmx.exe",     // VMware
     "vmconnect.exe",                                     // Hyper-V
     "VirtualBox.exe", "VirtualBoxVM.exe",                // VirtualBox
@@ -88,24 +89,31 @@ pub(crate) fn is_vm_executable(name: &str) -> bool {
     VM_APPS.iter().any(|app| app.eq_ignore_ascii_case(name))
 }
 
+pub(crate) fn is_automatically_excluded(name: &str) -> bool {
+    crate::blacklist::automatic_exclusions_enabled() && is_vm_executable(name)
+}
+
 /// Kiểm tra và cập nhật phương thức xuất dựa trên ứng dụng hiện tại.
 /// Gọi từ hook mỗi lần foreground thay đổi.
 pub fn update_backspace_method() {
-    let exe = crate::blacklist::get_foreground_exe_cached();
+    let foreground = unsafe { GetForegroundWindow() };
+    let exe = crate::blacklist::get_window_exe_cached(foreground);
 
     // Detect VM/RDP: pass-through hoàn toàn
     let is_vm = exe.as_ref()
         .map(|e| is_vm_executable(e))
         .unwrap_or(false);
     IS_VM.store(is_vm, Ordering::Relaxed);
-    if is_vm {
+    if is_vm_app() {
         crate::dlog!("  VM_MODE exe={:?}", exe);
     }
 
     // Detect self (Phong 3 Bao Tap's own windows).
-    let is_self = exe.as_ref()
-        .map(|e| e.eq_ignore_ascii_case("phong-3-bao-tap.exe"))
-        .unwrap_or(false);
+    let mut pid = 0;
+    let is_self = unsafe {
+        GetWindowThreadProcessId(foreground, Some(&mut pid));
+        pid == GetCurrentProcessId()
+    };
     IS_SELF.store(is_self, Ordering::Relaxed);
     if is_self {
         crate::dlog!("  SELF_MODE exe={:?}", exe);
@@ -144,7 +152,7 @@ pub fn is_using_vk_back() -> bool {
 
 /// Foreground là VM/RDP — hook KHÔNG chặn, để native pass-through.
 pub fn is_vm_app() -> bool {
-    IS_VM.load(Ordering::Relaxed)
+    crate::blacklist::automatic_exclusions_enabled() && IS_VM.load(Ordering::Relaxed)
 }
 
 /// Foreground là chính Phong 3 Bão Táp — hook mặc định pass-through (trừ ô nhập Gõ tắt).

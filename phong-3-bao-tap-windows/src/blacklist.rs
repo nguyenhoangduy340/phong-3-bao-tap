@@ -11,6 +11,15 @@ use windows::core::PWSTR;
 
 pub static BLACKLIST: LazyLock<Mutex<Vec<String>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
+static AUTOMATIC_EXCLUSIONS: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn automatic_exclusions_enabled() -> bool {
+    AUTOMATIC_EXCLUSIONS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_automatic_exclusions(enabled: bool) {
+    AUTOMATIC_EXCLUSIONS.store(enabled, Ordering::Relaxed);
+}
 
 static BL_OPEN: AtomicBool = AtomicBool::new(false);
 static BL_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -141,7 +150,9 @@ pub fn foreground_blacklist_status() -> (isize, bool) {
         |h| exe_from_hwnd(HWND(h as _)),
         check_exe_in_blacklist,
     ) else {
-        return (hwnd, false);
+        // If a concurrent settings update holds the list, pass the key
+        // through and retry on the next event without caching a decision.
+        return (hwnd, true);
     };
     if CACHE_GEN.load(Ordering::Acquire) == cur_gen {
         if let Some(mut cache) = try_lock_mutex(&FG_CACHE) {
@@ -183,8 +194,8 @@ pub(crate) fn path_from_hwnd(hwnd: HWND) -> Option<(String, u32)> {
     }
 }
 
-pub fn get_foreground_exe_cached() -> Option<String> {
-    let hwnd = unsafe { GetForegroundWindow() }.0 as isize;
+pub(crate) fn get_window_exe_cached(hwnd: HWND) -> Option<String> {
+    let hwnd = hwnd.0 as isize;
     let cur_gen = CACHE_GEN.load(Ordering::Acquire);
     if let Some(cache) = try_lock_mutex(&FG_CACHE) {
         if cache.is_hit(hwnd, cur_gen) {
@@ -272,6 +283,7 @@ struct BlacklistLayout {
     btn_pick: RectPx,
     btn_remove: RectPx,
     btn_close: RectPx,
+    chk_automatic: RectPx,
     lbl_status: RectPx,
 }
 
@@ -302,6 +314,7 @@ impl BlacklistLayout {
         let (btn_pick, rest) = VerticalStack::split_row(btn_row, pick_w, gap);
         let (btn_remove, btn_close) = VerticalStack::split_row(rest, rem_w, gap);
 
+        let chk_automatic = stack.add_row(s(22));
         let lbl_status = stack.add_row(s(16));
 
         Self {
@@ -314,6 +327,7 @@ impl BlacklistLayout {
             btn_pick,
             btn_remove,
             btn_close,
+            chk_automatic,
             lbl_status,
         }
     }
@@ -325,6 +339,7 @@ const ID_BL_BTN_ADD: i32 = 303;
 const ID_BL_BTN_PICK: i32 = 304;
 const ID_BL_BTN_REMOVE: i32 = 305;
 const ID_BL_BTN_CLOSE: i32 = 306;
+const ID_BL_CHK_AUTOMATIC: i32 = 307;
 
 const WM_BL_PICK_RESULT: u32 = WM_APP + 1;
 
@@ -334,6 +349,7 @@ struct BlacklistWindowState {
     lb_apps: HWND,
     edt_exe: HWND,
     lbl_status: HWND,
+    chk_automatic: HWND,
     status_is_err: bool,
 }
 
@@ -346,13 +362,31 @@ fn refresh_blacklist_box(lb_apps: HWND) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    populate_blacklist_box(lb_apps, &items, automatic_exclusions_enabled());
+}
 
+fn populate_blacklist_box(lb_apps: HWND, items: &[String], automatic_enabled: bool) {
     // SAFETY: Updates the `LISTBOX` owned by this thread using null-terminated UTF-16 strings.
     unsafe {
         SendMessageW(lb_apps, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
-        for item in &items {
-            let witem = ui_win32::to_wide_null(item);
-            SendMessageW(lb_apps, LB_ADDSTRING, WPARAM(0), LPARAM(witem.as_ptr() as isize));
+        let automatic_label = if automatic_enabled {
+            "Tự động"
+        } else {
+            "Tự động, đã tắt"
+        };
+        // LISTBOX item data defaults to zero. Store a one-based manual index
+        // so an automatic row, or a row without metadata, cannot remove an entry.
+        let manual = items.iter().enumerate()
+            .map(|(index, name)| (format!("{name} — Thủ công"), index + 1));
+        let automatic = crate::send::VM_APPS
+            .iter()
+            .map(|name| (format!("{name} — {automatic_label}"), 0));
+        for (label, manual_index) in manual.chain(automatic) {
+            let text = ui_win32::to_wide_null(&label);
+            let index = SendMessageW(lb_apps, LB_ADDSTRING, WPARAM(0), LPARAM(text.as_ptr() as isize)).0;
+            if index >= 0 && manual_index != 0 {
+                SendMessageW(lb_apps, LB_SETITEMDATA, WPARAM(index as usize), LPARAM(manual_index as isize));
+            }
         }
     }
 }
@@ -412,7 +446,12 @@ fn handle_bl_remove(state: &mut BlacklistWindowState) {
         set_bl_status(state, "Vui lòng chọn một ứng dụng để xóa.", true);
         return;
     }
-    if let Some(removed) = remove_from_blacklist(sel as usize) {
+    let manual_index = unsafe { SendMessageW(state.lb_apps, LB_GETITEMDATA, WPARAM(sel as usize), LPARAM(0)).0 };
+    if manual_index <= 0 {
+        set_bl_status(state, "Dùng tùy chọn bên dưới để tắt loại trừ tự động.", false);
+        return;
+    }
+    if let Some(removed) = remove_from_blacklist(manual_index as usize - 1) {
         crate::config::save();
         refresh_blacklist_box(state.lb_apps);
         set_bl_status(state, &format!("Đã xóa: {removed}"), false);
@@ -434,6 +473,13 @@ fn handle_blacklist_command(hwnd: HWND, ctrl_id: u16, notify: u16, state: &mut B
         ID_BL_BTN_ADD => handle_bl_add(state),
         ID_BL_BTN_PICK => start_cursor_pick(hwnd.0 as isize, state),
         ID_BL_BTN_REMOVE => handle_bl_remove(state),
+        ID_BL_CHK_AUTOMATIC => {
+            let enabled = unsafe { SendMessageW(state.chk_automatic, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1 };
+            set_automatic_exclusions(enabled);
+            crate::config::save();
+            refresh_blacklist_box(state.lb_apps);
+            set_bl_status(state, if enabled { "Đã bật loại trừ tự động." } else { "Đã tắt loại trừ tự động." }, false);
+        }
         _ => {}
     }
 }
@@ -593,6 +639,14 @@ fn run_blacklist() {
     ui_win32::create_child(hwnd, btn_class, "Chọn bằng chuột (1.5s)", btn_style, WINDOW_EX_STYLE::default(), layout.btn_pick, ID_BL_BTN_PICK, &font, hinstance);
     ui_win32::create_child(hwnd, btn_class, "Xóa mục chọn", btn_style, WINDOW_EX_STYLE::default(), layout.btn_remove, ID_BL_BTN_REMOVE, &font, hinstance);
     ui_win32::create_child(hwnd, btn_class, "Đóng", btn_style, WINDOW_EX_STYLE::default(), layout.btn_close, ID_BL_BTN_CLOSE, &font, hinstance);
+    let chk_automatic = ui_win32::create_child(
+        hwnd, btn_class, "Bật loại trừ tự động",
+        child_base | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+        WINDOW_EX_STYLE::default(), layout.chk_automatic, ID_BL_CHK_AUTOMATIC, &font, hinstance,
+    );
+    unsafe {
+        SendMessageW(chk_automatic, BM_SETCHECK, WPARAM(automatic_exclusions_enabled() as usize), LPARAM(0));
+    }
     let lbl_status = ui_win32::create_child(hwnd, static_class, "", lbl_mid, WINDOW_EX_STYLE::default(), layout.lbl_status, 0, &small_font, hinstance);
 
     refresh_blacklist_box(lb_apps);
@@ -604,6 +658,7 @@ fn run_blacklist() {
             lb_apps,
             edt_exe,
             lbl_status,
+            chk_automatic,
             status_is_err: false,
         }),
     );
@@ -798,6 +853,41 @@ mod tests {
         assert!(layout.edt_exe.y + layout.edt_exe.h < layout.btn_pick.y);
         assert_eq!(layout.btn_pick.y, layout.btn_remove.y);
         assert_eq!(layout.btn_remove.y, layout.btn_close.y);
-        assert!(layout.btn_pick.y + layout.btn_pick.h < layout.lbl_status.y);
+        assert!(layout.btn_pick.y + layout.btn_pick.h < layout.chk_automatic.y);
+        assert!(layout.chk_automatic.y + layout.chk_automatic.h < layout.lbl_status.y);
+    }
+
+    #[test]
+    fn listbox_tracks_manual_rows_independently_of_automatic_rows() {
+        use windows::core::w;
+
+        unsafe {
+            let listbox = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("LISTBOX"),
+                w!(""),
+                WS_POPUP | WINDOW_STYLE(LBS_SORT as u32),
+                0, 0, 320, 160,
+                None, None, ui_win32::module_hinstance(), None,
+            ).unwrap();
+            let manual = vec!["notepad.exe".to_owned(), "mstsc.exe".to_owned()];
+            populate_blacklist_box(listbox, &manual, false);
+
+            let count = SendMessageW(listbox, LB_GETCOUNT, WPARAM(0), LPARAM(0)).0;
+            let mut rows = Vec::new();
+            for index in 0..count as usize {
+                let len = SendMessageW(listbox, LB_GETTEXTLEN, WPARAM(index), LPARAM(0)).0;
+                let mut text = vec![0u16; len as usize + 1];
+                SendMessageW(listbox, LB_GETTEXT, WPARAM(index), LPARAM(text.as_mut_ptr() as isize));
+                let data = SendMessageW(listbox, LB_GETITEMDATA, WPARAM(index), LPARAM(0)).0;
+                rows.push((String::from_utf16_lossy(&text[..len as usize]), data));
+            }
+            DestroyWindow(listbox).unwrap();
+
+            assert_eq!(rows.len(), manual.len() + crate::send::VM_APPS.len());
+            assert!(rows.contains(&("mstsc.exe — Thủ công".into(), 2)));
+            assert!(rows.contains(&("mstsc.exe — Tự động, đã tắt".into(), 0)));
+            assert!(rows.contains(&("notepad.exe — Thủ công".into(), 1)));
+        }
     }
 }
